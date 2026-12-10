@@ -5,14 +5,18 @@ between columns by dragging with the mouse or using the keyboard. Everything is
 saved to a local SQLite database.
 
 ```
- ╭ To Do (2) ──────────────────╮╭ In Progress (1) ────────────╮╭ Done (0) ───────────────────╮
- │╭───────────────────────────╮││╭───────────────────────────╮││            (empty)          │
- ││Fix login bug              ││││Refactor db                │││                             │▶
- ││Repro on staging           ││││Split repo layer           │││                             │1
- │╰───────────────────────────╯│││╰───────────────────────────╯││                             │
- ╰─────────────────────────────╯╰─────────────────────────────╯╰─────────────────────────────╯
+ ╭ ▾ To Do (2) ────────────────╮┏ ▾ In Progress (1) ━━━━━━━━━━┓╭ ▾ Done (0) ─────────────────╮
+ │ Fix login bug               │┃▌Refactor db                 ┃│           (empty)           │
+ │   Repro on staging          │┃▌  Split repo layer          ┃│                             │▶
+ │ Add CSV export              │┃                             ┃│                             │1
+ │   Reports page              │┃                             ┃│                             │
+ ╰─────────────────────────────╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰─────────────────────────────╯
  q quit · hjkl move · ⏎ view · n new · e edit · d del · ␣ grab · …            cols 2–4 of 5
 ```
+
+Cards are borderless, two lines each (bold title, dimmed description), with
+alternating row shading so neighbours stay distinct. The selected card gets a
+yellow `▌` bar; a grabbed card gets a magenta one.
 
 ## Install / run
 

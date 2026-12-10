@@ -5,8 +5,9 @@
 pub const GUTTER: u16 = 1;
 /// Columns never get narrower than this; extra columns scroll horizontally.
 pub const MIN_COL_WIDTH: u16 = 28;
-/// Height of one card: border + title + description line + border.
-pub const CARD_HEIGHT: u16 = 4;
+/// Height of one card: title line + description line. Cards have no borders;
+/// neighbours are told apart by alternating background shading.
+pub const CARD_HEIGHT: u16 = 2;
 
 /// Width of a collapsed column: borders plus a 3-cell strip for its card
 /// count and its name written top to bottom.

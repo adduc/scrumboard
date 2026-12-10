@@ -250,7 +250,7 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
         } else {
             CardStyle::Normal
         };
-        render_card(f, rect, item, style);
+        render_card(f, rect, item, style, i % 2 == 1);
     }
 
     // Drop marker
@@ -268,10 +268,18 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
             .or_else(|| cards.last().map(|x| x.0.bottom()))
             .unwrap_or(body.y)
             .clamp(body.y, body.bottom().saturating_sub(1).max(body.y));
-        let marker = Paragraph::new("━".repeat(body.width as usize))
-            .yellow()
-            .bold();
-        f.render_widget(marker, Rect::new(body.x, y, body.width, 1));
+        let row = Rect::new(body.x, y, body.width, 1);
+        if cards.iter().any(|x| x.0.y == y) {
+            // Cards have no border to draw over: tint the target card's title
+            // row instead, so the title stays readable.
+            f.buffer_mut()
+                .set_style(row, Style::new().bg(Color::Yellow).fg(Color::Black));
+        } else {
+            let marker = Paragraph::new("━".repeat(body.width as usize))
+                .yellow()
+                .bold();
+            f.render_widget(marker, row);
+        }
     }
 
     // Horizontal scroll indicators in the gutters
@@ -372,43 +380,45 @@ enum CardStyle {
     Ghost,
 }
 
-fn render_card(f: &mut Frame, rect: Rect, item: &Item, style: CardStyle) {
-    let (border, border_type, text) = match style {
-        CardStyle::Normal => (
-            Style::new().fg(Color::Gray),
-            BorderType::Rounded,
-            Style::new(),
-        ),
-        CardStyle::Selected => (
-            Style::new().fg(Color::Yellow),
-            BorderType::Thick,
-            Style::new(),
-        ),
-        CardStyle::Held => (
-            Style::new().fg(Color::Magenta),
-            BorderType::Double,
-            Style::new(),
-        ),
-        CardStyle::Placeholder => {
-            let dim = Style::new().fg(Color::DarkGray);
-            (dim, BorderType::Plain, dim)
-        }
-        CardStyle::Ghost => (
-            Style::new().fg(Color::Magenta).bold(),
-            BorderType::Double,
-            Style::new().bg(Color::Black),
-        ),
+/// Background of every other card, so borderless neighbours stay distinct.
+const STRIPE_BG: Color = Color::Indexed(236);
+/// Background of the selected / held / dragged card.
+const ACTIVE_BG: Color = Color::Indexed(238);
+/// Description text: dimmer than the title, readable on both backgrounds.
+const DESC_FG: Color = Color::Indexed(245);
+
+/// A borderless two-line card: an accent bar in the first cell, then the bold
+/// title, then the first description line indented beneath it. `stripe` picks
+/// the alternate background for odd rows.
+fn render_card(f: &mut Frame, rect: Rect, item: &Item, style: CardStyle, stripe: bool) {
+    let row_bg = if stripe { STRIPE_BG } else { Color::Reset };
+    // (accent bar, bar color, background, title color)
+    let (bar, accent, bg, title_fg) = match style {
+        CardStyle::Normal => (" ", Color::Reset, row_bg, Color::White),
+        CardStyle::Selected => ("▌", Color::Yellow, ACTIVE_BG, Color::Yellow),
+        CardStyle::Held => ("▌", Color::Magenta, ACTIVE_BG, Color::Magenta),
+        CardStyle::Placeholder => ("┆", Color::DarkGray, row_bg, Color::DarkGray),
+        CardStyle::Ghost => ("▌", Color::Magenta, ACTIVE_BG, Color::Magenta),
+    };
+    let desc_fg = if style == CardStyle::Placeholder {
+        Color::DarkGray
+    } else {
+        DESC_FG
     };
     let prefix = if style == CardStyle::Held { "⇄ " } else { "" };
     let desc = item.description.lines().next().unwrap_or("");
+    let bar = Span::styled(bar, Style::new().fg(accent));
     let lines = vec![
-        Line::from(format!("{prefix}{}", item.title)).bold(),
-        Line::from(desc.to_string()).style(Style::new().fg(Color::DarkGray)),
+        Line::from(vec![
+            bar.clone(),
+            Span::styled(format!("{prefix}{}", item.title), Style::new().fg(title_fg).bold()),
+        ]),
+        Line::from(vec![
+            bar,
+            Span::styled(format!("  {desc}"), Style::new().fg(desc_fg)),
+        ]),
     ];
-    let block = Block::bordered()
-        .border_type(border_type)
-        .border_style(border);
-    f.render_widget(Paragraph::new(lines).style(text).block(block), rect);
+    f.render_widget(Paragraph::new(lines).style(Style::new().bg(bg)), rect);
 }
 
 /// The floating card that follows the mouse during a drag.
@@ -436,7 +446,7 @@ fn render_ghost(f: &mut Frame, app: &App, d: &DragState) {
         .min(screen.bottom().saturating_sub(h));
     let rect = Rect::new(x, y, w, h);
     f.render_widget(Clear, rect);
-    render_card(f, rect, &app.board[c].items[i], CardStyle::Ghost);
+    render_card(f, rect, &app.board[c].items[i], CardStyle::Ghost, false);
 }
 
 fn render_footer(f: &mut Frame, app: &App, area: Rect) {
@@ -1167,13 +1177,13 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
         let db = Db::open_in_memory().unwrap();
         let todo = db.load_board().unwrap()[1].0.id;
-        for i in 0..12 {
+        for i in 0..30 {
             db.create_item(todo, &format!("task {i}"), "").unwrap();
         }
         let mut app = App::new(db).unwrap();
         let screen = frame(&mut term, &mut app);
-        // 27 body rows / 4 per card = 6 visible, 6 hidden below.
-        assert!(screen.contains("▼ 6 more"), "{screen}");
+        // 27 body rows / 2 per card = 13 visible, 17 hidden below.
+        assert!(screen.contains("▼ 17 more"), "{screen}");
 
         // Wheel over To Do scrolls only that column.
         let x = app.layout.column_rect(1).unwrap().x + 5;
@@ -1183,7 +1193,7 @@ mod tests {
         assert_eq!(app.board[1].scroll, 2);
         assert_eq!(app.board[0].scroll, 0);
         assert!(
-            screen.contains("▲ 2") && screen.contains("▼ 4 more"),
+            screen.contains("▲ 2") && screen.contains("▼ 15 more"),
             "{screen}"
         );
 
