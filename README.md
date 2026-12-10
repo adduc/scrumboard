@@ -16,7 +16,9 @@ saved to a local SQLite database.
 
 Cards are borderless, two lines each: a bold title and a dimmed, indented
 description. The selected card gets a
-yellow `▌` bar; a grabbed card gets a magenta one.
+yellow `▌` bar; a grabbed card gets a magenta one. The card under the mouse
+pointer is gently highlighted (a grey `▏` bar and background); any key press
+clears it.
 
 ## Install / run
 

@@ -42,6 +42,9 @@ impl App {
             self.should_quit = true;
             return Ok(());
         }
+        // Keyboard use hides the hover highlight until the mouse moves again
+        // (terminals don't report the pointer leaving the window).
+        self.hover = None;
         // Take the mode by value; each handler puts back whatever mode comes next.
         match std::mem::replace(&mut self.mode, Mode::Normal) {
             Mode::Normal => {
@@ -517,6 +520,7 @@ impl App {
 
     fn on_mouse(&mut self, m: MouseEvent) -> Result<()> {
         let pos = (m.column, m.row);
+        self.hover = Some(pos);
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => self.mouse_down(pos),
             MouseEventKind::Drag(MouseButton::Left) => self.mouse_drag(pos),

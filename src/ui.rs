@@ -238,6 +238,11 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
     }
 
     // Cards
+    let hovered = app
+        .hover
+        .filter(|_| matches!(app.mode, Mode::Normal))
+        .and_then(|(x, y)| layout.card_at(x, y))
+        .map(|(_, c, i)| (c, i));
     for &(rect, c, i) in &layout.cards {
         let item = &app.board[c].items[i];
         let selected = c == app.sel_col && i == app.sel_item;
@@ -247,6 +252,8 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
             CardStyle::Held
         } else if selected {
             CardStyle::Selected
+        } else if hovered == Some((c, i)) {
+            CardStyle::Hovered
         } else {
             CardStyle::Normal
         };
@@ -371,6 +378,8 @@ fn render_gutter(f: &mut Frame, area: Rect, arrow: &str, hidden: usize) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CardStyle {
     Normal,
+    /// Under the mouse pointer (and not selected).
+    Hovered,
     Selected,
     /// Picked up with the keyboard.
     Held,
@@ -382,6 +391,8 @@ enum CardStyle {
 
 /// Background of the selected / held / dragged card.
 const ACTIVE_BG: Color = Color::Indexed(238);
+/// Background of the card under the mouse: a step quieter than `ACTIVE_BG`.
+const HOVER_BG: Color = Color::Indexed(236);
 /// Description text: dimmer than the title, readable on both backgrounds.
 const DESC_FG: Color = Color::Indexed(245);
 
@@ -391,6 +402,7 @@ fn render_card(f: &mut Frame, rect: Rect, item: &Item, style: CardStyle) {
     // (accent bar, bar color, background, title color)
     let (bar, accent, bg, title_fg) = match style {
         CardStyle::Normal => (" ", Color::Reset, Color::Reset, Color::White),
+        CardStyle::Hovered => ("▏", Color::Gray, HOVER_BG, Color::White),
         CardStyle::Selected => ("▌", Color::Yellow, ACTIVE_BG, Color::Yellow),
         CardStyle::Held => ("▌", Color::Magenta, ACTIVE_BG, Color::Magenta),
         CardStyle::Placeholder => ("┆", Color::DarkGray, Color::Reset, Color::DarkGray),
@@ -407,7 +419,10 @@ fn render_card(f: &mut Frame, rect: Rect, item: &Item, style: CardStyle) {
     let lines = vec![
         Line::from(vec![
             bar.clone(),
-            Span::styled(format!("{prefix}{}", item.title), Style::new().fg(title_fg).bold()),
+            Span::styled(
+                format!("{prefix}{}", item.title),
+                Style::new().fg(title_fg).bold(),
+            ),
         ]),
         Line::from(vec![
             bar,
@@ -1469,5 +1484,54 @@ mod tests {
         key(&mut app, KeyCode::Enter);
         assert!(matches!(app.mode, Mode::Normal));
         assert_eq!(app.selected_item().unwrap().title, "alpha2");
+    }
+
+    #[test]
+    fn hovering_a_card_highlights_it() {
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let backlog = db.load_board().unwrap()[0].0.id;
+        db.create_item(backlog, "alpha", "").unwrap();
+        db.create_item(backlog, "beta", "").unwrap();
+        let mut app = App::new(db).unwrap();
+        frame(&mut term, &mut app);
+        let (alpha, beta) = (card_center(&app, "alpha"), card_center(&app, "beta"));
+        // A cell in the card's title row, past the accent bar.
+        let bg = |term: &Terminal<TestBackend>, (x, y): (u16, u16)| {
+            term.backend().buffer()[(x, y - 1)].bg
+        };
+
+        // Nothing hovered yet.
+        assert_eq!(bg(&term, beta), Color::Reset);
+
+        // Hovering beta (not selected) highlights it.
+        mouse(&mut app, MouseEventKind::Moved, beta);
+        frame(&mut term, &mut app);
+        assert_eq!(bg(&term, beta), HOVER_BG);
+
+        // Hovering the selected card keeps the selected style.
+        mouse(&mut app, MouseEventKind::Moved, alpha);
+        frame(&mut term, &mut app);
+        assert_eq!(bg(&term, alpha), ACTIVE_BG);
+        assert_eq!(bg(&term, beta), Color::Reset);
+
+        // Any key press clears the hover.
+        mouse(&mut app, MouseEventKind::Moved, beta);
+        key(&mut app, KeyCode::Char('l'));
+        frame(&mut term, &mut app);
+        assert_eq!(bg(&term, beta), Color::Reset);
+
+        // No hover highlight while a dialog is open.
+        key(&mut app, KeyCode::Char('h'));
+        key(&mut app, KeyCode::Char('n'));
+        assert!(editing(&app));
+        mouse(&mut app, MouseEventKind::Moved, beta);
+        frame(&mut term, &mut app);
+        assert!(
+            app.layout
+                .cards
+                .iter()
+                .all(|&(r, _, _)| { term.backend().buffer()[(r.x + 2, r.y)].bg != HOVER_BG })
+        );
     }
 }
