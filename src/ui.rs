@@ -250,7 +250,7 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
         } else {
             CardStyle::Normal
         };
-        render_card(f, rect, item, style, i % 2 == 1);
+        render_card(f, rect, item, style);
     }
 
     // Drop marker
@@ -380,24 +380,20 @@ enum CardStyle {
     Ghost,
 }
 
-/// Background of every other card, so borderless neighbours stay distinct.
-const STRIPE_BG: Color = Color::Indexed(236);
 /// Background of the selected / held / dragged card.
 const ACTIVE_BG: Color = Color::Indexed(238);
 /// Description text: dimmer than the title, readable on both backgrounds.
 const DESC_FG: Color = Color::Indexed(245);
 
 /// A borderless two-line card: an accent bar in the first cell, then the bold
-/// title, then the first description line indented beneath it. `stripe` picks
-/// the alternate background for odd rows.
-fn render_card(f: &mut Frame, rect: Rect, item: &Item, style: CardStyle, stripe: bool) {
-    let row_bg = if stripe { STRIPE_BG } else { Color::Reset };
+/// title, then the first description line indented beneath it.
+fn render_card(f: &mut Frame, rect: Rect, item: &Item, style: CardStyle) {
     // (accent bar, bar color, background, title color)
     let (bar, accent, bg, title_fg) = match style {
-        CardStyle::Normal => (" ", Color::Reset, row_bg, Color::White),
+        CardStyle::Normal => (" ", Color::Reset, Color::Reset, Color::White),
         CardStyle::Selected => ("▌", Color::Yellow, ACTIVE_BG, Color::Yellow),
         CardStyle::Held => ("▌", Color::Magenta, ACTIVE_BG, Color::Magenta),
-        CardStyle::Placeholder => ("┆", Color::DarkGray, row_bg, Color::DarkGray),
+        CardStyle::Placeholder => ("┆", Color::DarkGray, Color::Reset, Color::DarkGray),
         CardStyle::Ghost => ("▌", Color::Magenta, ACTIVE_BG, Color::Magenta),
     };
     let desc_fg = if style == CardStyle::Placeholder {
@@ -446,7 +442,7 @@ fn render_ghost(f: &mut Frame, app: &App, d: &DragState) {
         .min(screen.bottom().saturating_sub(h));
     let rect = Rect::new(x, y, w, h);
     f.render_widget(Clear, rect);
-    render_card(f, rect, &app.board[c].items[i], CardStyle::Ghost, false);
+    render_card(f, rect, &app.board[c].items[i], CardStyle::Ghost);
 }
 
 fn render_footer(f: &mut Frame, app: &App, area: Rect) {

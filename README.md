@@ -14,8 +14,8 @@ saved to a local SQLite database.
  q quit · hjkl move · ⏎ view · n new · e edit · d del · ␣ grab · …            cols 2–4 of 5
 ```
 
-Cards are borderless, two lines each (bold title, dimmed description), with
-alternating row shading so neighbours stay distinct. The selected card gets a
+Cards are borderless, two lines each: a bold title and a dimmed, indented
+description. The selected card gets a
 yellow `▌` bar; a grabbed card gets a magenta one.
 
 ## Install / run
