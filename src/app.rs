@@ -271,6 +271,10 @@ pub struct App {
     /// The last plain click (no drag) on a card: its id and when it was
     /// released. Terminals report no double-clicks, so we detect them here.
     pub(crate) last_click: Option<(i64, Instant)>,
+    /// Last known mouse position, for the hover highlight. Resolved against the
+    /// layout at draw time, so wheel-scrolling under a still pointer highlights
+    /// whichever card is now beneath it. Cleared by any key press.
+    pub hover: Option<(u16, u16)>,
 }
 
 impl App {
@@ -292,6 +296,7 @@ impl App {
             follow: true,
             last_autoscroll: Instant::now(),
             last_click: None,
+            hover: None,
         };
         app.reload()?;
         Ok(app)
