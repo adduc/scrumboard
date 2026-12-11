@@ -98,7 +98,7 @@ The footer shows the keys for the current mode.
 | `Enter` | In the title: save. In the description: new line |
 | `Ctrl+S` | Save |
 | `Esc`, or click outside the editor | Cancel. If the title or description was changed, asks whether to discard the changes first |
-| arrows, `Home`, `End`, `Backspace`, `Delete` | Edit text |
+| arrows, `Ctrl+←` `Ctrl+→` (by word), `Home`, `End`, `Backspace`, `Delete` | Edit text |
 
 ### Other dialogs
 
