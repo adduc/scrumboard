@@ -43,6 +43,10 @@ impl TextEditor {
         self.lines.join("\n")
     }
 
+    pub fn is_multiline(&self) -> bool {
+        self.multiline
+    }
+
     pub fn lines(&self) -> &[String] {
         &self.lines
     }

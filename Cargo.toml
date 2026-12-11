@@ -10,6 +10,8 @@ repository = "https://github.com/adduc/scrumboard"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 directories = "6.0.0"
+# Markdown in card descriptions. Only the parser: no HTML writer or CLI.
+pulldown-cmark = { version = "0.13.6", default-features = false }
 # rendered-line-info: Paragraph::line_count, to bound scrolling of wrapped text.
 ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
