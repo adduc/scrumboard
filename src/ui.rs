@@ -358,7 +358,7 @@ fn render_collapsed(
             .map(|ch| Line::from(ch.to_string()).bold()),
     );
     if cut && room > 0 {
-        lines.push(Line::from("…").dark_gray());
+        lines.push(Line::from("…").fg(MUTED_FG));
     }
     f.render_widget(Paragraph::new(lines).centered().block(block), rect);
 }
@@ -405,7 +405,7 @@ enum CardStyle {
 /// on typical dark-theme backgrounds. A fixed 256-color gray rather than ANSI
 /// `DarkGray`, whose shade varies by theme and is often ~2.5:1 or worse.
 const MUTED_FG: Color = Color::Indexed(245);
-/// Title of a column that isn't focused: a step brighter than `MUTED_FG`.
+/// Title of an unfocused column or editor field: a step brighter than `MUTED_FG`.
 const COLUMN_TITLE_FG: Color = Color::Indexed(248);
 /// Background of the selected / held / dragged card.
 const ACTIVE_BG: Color = Color::Indexed(238);
@@ -649,15 +649,15 @@ fn details_content(
     let width = details_area(screen).width.saturating_sub(2);
     let mut lines = vec![
         Line::from(vec![
-            "Column:  ".dark_gray(),
+            "Column:  ".fg(MUTED_FG),
             app.board[c].column.name.clone().into(),
         ]),
-        Line::from(vec!["Created: ".dark_gray(), item.created.clone().into()]),
-        Line::from(vec!["Updated: ".dark_gray(), item.updated.clone().into()]),
+        Line::from(vec!["Created: ".fg(MUTED_FG), item.created.clone().into()]),
+        Line::from(vec!["Updated: ".fg(MUTED_FG), item.updated.clone().into()]),
         Line::default(),
     ];
     if item.description.is_empty() {
-        lines.push(Line::from("(no description)").dark_gray().italic());
+        lines.push(Line::from("(no description)").fg(MUTED_FG).italic());
     } else {
         lines.extend(item.description.lines().map(|l| Line::from(l.to_string())));
     }
@@ -665,12 +665,12 @@ fn details_content(
     lines.push(Line::default());
     if app.show_history {
         let rule = "─".repeat((width as usize).saturating_sub("History ".len()));
-        lines.push(Line::from(format!("History {rule}")).dark_gray());
+        lines.push(Line::from(format!("History {rule}")).fg(MUTED_FG));
         if history.is_empty() {
-            lines.push(Line::from("(no history)").dark_gray().italic());
+            lines.push(Line::from("(no history)").fg(MUTED_FG).italic());
         }
         for e in history {
-            let mut spans = vec![format!("{}  ", e.at).dark_gray()];
+            let mut spans = vec![format!("{}  ", e.at).fg(MUTED_FG)];
             spans.extend(describe_change(&e.change));
             lines.push(Line::from(spans));
         }
@@ -681,7 +681,7 @@ fn details_content(
         };
         lines.push(
             Line::from(format!("History: {entries} · press h to show"))
-                .dark_gray()
+                .fg(MUTED_FG)
                 .italic(),
         );
     }
@@ -705,20 +705,22 @@ fn describe_change(change: &Change) -> Vec<Span<'static>> {
         Change::Moved { from, to } => vec![
             "Moved ".into(),
             from.clone().bold(),
-            " → ".dark_gray(),
+            " → ".fg(MUTED_FG),
             to.clone().bold(),
         ],
     }
 }
 
 fn render_field(f: &mut Frame, area: Rect, label: &str, ed: &TextEditor, focused: bool) {
-    let style = if focused {
-        Style::new().fg(Color::Yellow)
+    // An idle field's border recedes; its label stays readable.
+    let (border, title) = if focused {
+        (Color::Yellow, Color::Yellow)
     } else {
-        Style::new().fg(Color::DarkGray)
+        (Color::DarkGray, COLUMN_TITLE_FG)
     };
     let block = Block::bordered()
-        .border_style(style)
+        .border_style(Style::new().fg(border))
+        .title_style(Style::new().fg(title))
         .title(format!(" {label} "));
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -803,7 +805,7 @@ fn render_confirm(f: &mut Frame, confirm: &Confirm) {
     };
     let area = centered(f.area(), 50, 5);
     f.render_widget(Clear, area);
-    let p = Paragraph::new(vec![Line::from(msg), Line::from(keys).dark_gray()])
+    let p = Paragraph::new(vec![Line::from(msg), Line::from(keys).fg(MUTED_FG)])
         .centered()
         .wrap(Wrap { trim: true })
         .block(modal_block(title.to_string()).border_style(Style::new().fg(Color::Red)));
@@ -1585,6 +1587,25 @@ mod tests {
         let hint = &buf[(0, buf.area.height - 1)];
         assert_eq!(hint.symbol(), "q");
         assert_eq!(hint.fg, MUTED_FG);
+
+        // The details dialog's labels and placeholders.
+        key(&mut app, KeyCode::Enter);
+        frame(&mut term, &mut app);
+        let buf = term.backend().buffer();
+        for label in ["Column:", "Created:", "(no description)", "History:"] {
+            let (x, y) = find_text(buf, label).unwrap_or_else(|| panic!("{label} not shown"));
+            assert_eq!(buf[(x, y)].fg, MUTED_FG, "{label}");
+        }
+    }
+
+    /// Top-left cell of the first occurrence of `text` on screen.
+    fn find_text(buf: &ratatui::buffer::Buffer, text: &str) -> Option<(u16, u16)> {
+        let w = buf.area.width;
+        (0..buf.area.height).find_map(|y| {
+            let row: String = (0..w).map(|x| buf[(x, y)].symbol()).collect();
+            let col = row.find(text)?;
+            Some((row[..col].chars().count() as u16, y))
+        })
     }
 
     #[test]
