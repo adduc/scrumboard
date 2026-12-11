@@ -177,7 +177,7 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
         name = name.italic(); // a fallback, not a name the user chose
     }
     f.render_widget(Line::from(name), left);
-    f.render_widget(Line::from(hint).dark_gray(), right);
+    f.render_widget(Line::from(hint).fg(MUTED_FG), right);
 }
 
 fn render_board(f: &mut Frame, app: &App, board: Rect) {
@@ -198,18 +198,21 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
     for &(rect, c) in &layout.columns {
         let col = &app.board[c];
         let focused = c == app.sel_col;
-        let border = if drop_col == Some(c) {
-            Style::new().fg(Color::Yellow)
+        // Titles share the border's accent color, except on idle columns,
+        // where the border recedes but the title must stay readable.
+        let (border, title) = if drop_col == Some(c) {
+            (Color::Yellow, Color::Yellow)
         } else if focused && grabbing && col.column.collapsed {
             // The held card is in here, hidden: show it's being carried.
-            Style::new().fg(Color::Magenta)
+            (Color::Magenta, Color::Magenta)
         } else if focused {
-            Style::new().fg(Color::Cyan)
+            (Color::Cyan, Color::Cyan)
         } else {
-            Style::new().fg(Color::DarkGray)
+            (Color::DarkGray, COLUMN_TITLE_FG)
         };
+        let (border, title) = (Style::new().fg(border), Style::new().fg(title));
         if col.column.collapsed {
-            render_collapsed(f, rect, col, focused, border);
+            render_collapsed(f, rect, col, focused, border, title);
             continue;
         }
         let shown = layout.cards.iter().filter(|x| x.1 == c).count();
@@ -223,6 +226,7 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
                 BorderType::Rounded
             })
             .border_style(border)
+            .title_style(title)
             .title(Line::from(format!(" ▾ {} ({}) ", col.column.name, col.items.len())).bold());
         if above > 0 {
             block = block.title(Line::from(format!(" ▲ {above} ")).right_aligned());
@@ -231,7 +235,7 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
             block = block.title_bottom(Line::from(format!(" ▼ {below} more ")).right_aligned());
         }
         if col.items.is_empty() {
-            let hint = Paragraph::new("(empty)").centered().dark_gray();
+            let hint = Paragraph::new("(empty)").centered().fg(MUTED_FG);
             f.render_widget(hint, block.inner(rect).inner(Margin::new(0, 1)));
         }
         f.render_widget(block, rect);
@@ -318,7 +322,14 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
 
 /// A collapsed column: a narrow strip with `▸` in its top border, its card
 /// count, then its name written top to bottom.
-fn render_collapsed(f: &mut Frame, rect: Rect, col: &ColumnView, focused: bool, border: Style) {
+fn render_collapsed(
+    f: &mut Frame,
+    rect: Rect,
+    col: &ColumnView,
+    focused: bool,
+    border: Style,
+    title: Style,
+) {
     let block = Block::bordered()
         .border_type(if focused {
             BorderType::Thick
@@ -326,6 +337,7 @@ fn render_collapsed(f: &mut Frame, rect: Rect, col: &ColumnView, focused: bool, 
             BorderType::Rounded
         })
         .border_style(border)
+        .title_style(title)
         .title(Line::from(" ▸ ").bold());
     let inner = block.inner(rect);
     let mut lines = vec![
@@ -389,6 +401,12 @@ enum CardStyle {
     Ghost,
 }
 
+/// Secondary text (key hints, placeholders): muted but ≥ 4.5:1 on black and
+/// on typical dark-theme backgrounds. A fixed 256-color gray rather than ANSI
+/// `DarkGray`, whose shade varies by theme and is often ~2.5:1 or worse.
+const MUTED_FG: Color = Color::Indexed(245);
+/// Title of a column that isn't focused: a step brighter than `MUTED_FG`.
+const COLUMN_TITLE_FG: Color = Color::Indexed(248);
 /// Background of the selected / held / dragged card.
 const ACTIVE_BG: Color = Color::Indexed(238);
 /// Background of the card under the mouse: a step quieter than `ACTIVE_BG`.
@@ -499,7 +517,7 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
 
     let left = match &app.status {
         Some(s) => Line::from(s.as_str()).yellow(),
-        None => Line::from(hints(&app.mode)).dark_gray(),
+        None => Line::from(hints(&app.mode)).fg(MUTED_FG),
     };
     f.render_widget(left, left_area);
     f.render_widget(Line::from(right).cyan(), right_area);
@@ -1133,7 +1151,7 @@ mod tests {
         let hint_x = buf.area.width - "B rename ".len() as u16;
         assert_eq!(
             (buf[(hint_x, 0)].symbol(), buf[(hint_x, 0)].fg),
-            ("B", Color::DarkGray)
+            ("B", MUTED_FG)
         );
 
         key(&mut app, KeyCode::Char('B'));
@@ -1538,6 +1556,35 @@ mod tests {
         let cell = &term.backend().buffer()[(r.x + 3, r.y + 1)];
         assert_eq!(cell.symbol(), "s");
         assert_eq!((cell.fg, cell.bg), (ACTIVE_DESC_FG, ACTIVE_BG));
+    }
+
+    #[test]
+    fn column_titles_and_key_hints_are_readable() {
+        // Against #1c1c1c, a typical dark-theme background (black is easier).
+        let dark_bg = Color::Indexed(234);
+        for fg in [MUTED_FG, COLUMN_TITLE_FG] {
+            let ratio = gray_contrast(dark_bg, fg);
+            assert!(ratio >= 4.5, "{fg:?} on {dark_bg:?} is only {ratio:.2}:1");
+        }
+
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut app = board_with_card("alpha", "");
+        frame(&mut term, &mut app);
+        let buf = term.backend().buffer().clone();
+
+        // An unfocused column: dim border, readable title.
+        let (r, c) = app.layout.columns[1];
+        assert_ne!(c, app.sel_col);
+        let name = app.board[c].column.name.chars().next().unwrap();
+        let title = &buf[(r.x + 4, r.y)]; // after "╭ ▾ "
+        assert_eq!(title.symbol(), name.to_string());
+        assert_eq!(title.fg, COLUMN_TITLE_FG);
+        assert_eq!(buf[(r.x, r.y)].fg, Color::DarkGray);
+
+        // The footer's key hints.
+        let hint = &buf[(0, buf.area.height - 1)];
+        assert_eq!(hint.symbol(), "q");
+        assert_eq!(hint.fg, MUTED_FG);
     }
 
     #[test]
