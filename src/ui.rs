@@ -7,6 +7,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use crate::app::{App, ColumnView, Confirm, DragState, Field, ItemForm, LayoutCache, Modal, Mode};
 use crate::editor::TextEditor;
+use crate::markdown;
 use crate::model::{Change, Item, ItemEvent};
 use crate::viewport::{self, CARD_HEIGHT, GUTTER};
 
@@ -404,7 +405,7 @@ enum CardStyle {
 /// Secondary text (key hints, placeholders): muted but ≥ 4.5:1 on black and
 /// on typical dark-theme backgrounds. A fixed 256-color gray rather than ANSI
 /// `DarkGray`, whose shade varies by theme and is often ~2.5:1 or worse.
-const MUTED_FG: Color = Color::Indexed(245);
+pub(crate) const MUTED_FG: Color = Color::Indexed(245);
 /// Border of an unfocused column or editor field: decorative, so it recedes below text
 /// contrast. A fixed gray, a shade under most themes' `DarkGray`.
 const IDLE_BORDER_FG: Color = Color::Indexed(237);
@@ -423,7 +424,8 @@ const HOVER_DESC_FG: Color = Color::Indexed(248);
 const ACTIVE_DESC_FG: Color = Color::Indexed(250);
 
 /// A borderless two-line card: an accent bar in the first cell, then the bold
-/// title, then the first description line indented beneath it.
+/// title, then the first line of the description (markdown markers stripped)
+/// indented beneath it.
 fn render_card(f: &mut Frame, rect: Rect, item: &Item, style: CardStyle) {
     // (accent bar, bar color, background, title color, description color)
     let (bar, accent, bg, title_fg, desc_fg) = match style {
@@ -453,7 +455,7 @@ fn render_card(f: &mut Frame, rect: Rect, item: &Item, style: CardStyle) {
         ),
     };
     let prefix = if style == CardStyle::Held { "⇄ " } else { "" };
-    let desc = item.description.lines().next().unwrap_or("");
+    let desc = markdown::summary(&item.description);
     let bar = Span::styled(bar, Style::new().fg(accent));
     let lines = vec![
         Line::from(vec![
@@ -662,7 +664,7 @@ fn details_content(
     if item.description.is_empty() {
         lines.push(Line::from("(no description)").fg(MUTED_FG).italic());
     } else {
-        lines.extend(item.description.lines().map(|l| Line::from(l.to_string())));
+        lines.extend(markdown::render(&item.description, width));
     }
 
     lines.push(Line::default());
@@ -730,7 +732,9 @@ fn render_field(f: &mut Frame, area: Rect, label: &str, ed: &TextEditor, focused
     render_editor(f, inner, ed, focused);
 }
 
-/// Draws the editor, scrolling so the cursor stays visible.
+/// Draws the editor, scrolling so the cursor stays visible. Multi-line editors
+/// (the description) get markdown highlighting; it keeps every character, so
+/// the cursor math is unaffected.
 fn render_editor(f: &mut Frame, area: Rect, ed: &TextEditor, focused: bool) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -739,12 +743,16 @@ fn render_editor(f: &mut Frame, area: Rect, ed: &TextEditor, focused: bool) {
     let (h, w) = (area.height as usize, area.width as usize);
     let top = row.saturating_sub(h - 1);
     let left = col.saturating_sub(w - 1);
-    let lines: Vec<Line> = ed
-        .lines()
-        .iter()
+    let source: Vec<Line> = if ed.is_multiline() {
+        markdown::highlight(&ed.text())
+    } else {
+        ed.lines().iter().map(|l| Line::from(l.as_str())).collect()
+    };
+    let lines: Vec<Line> = source
+        .into_iter()
         .skip(top)
         .take(h)
-        .map(|l| Line::from(l.chars().skip(left).take(w).collect::<String>()))
+        .map(|l| slice_chars(l, left, w))
         .collect();
     f.render_widget(Paragraph::new(lines), area);
     if focused {
@@ -753,6 +761,27 @@ fn render_editor(f: &mut Frame, area: Rect, ed: &TextEditor, focused: bool) {
             area.y + (row - top) as u16,
         ));
     }
+}
+
+/// The `take` chars of `line` after the first `skip`, keeping their styles.
+fn slice_chars(line: Line, skip: usize, take: usize) -> Line {
+    let (mut skip, mut take) = (skip, take);
+    let mut spans = Vec::new();
+    for span in line.spans {
+        let n = span.content.chars().count();
+        if skip >= n {
+            skip -= n;
+            continue;
+        }
+        let part: String = span.content.chars().skip(skip).take(take).collect();
+        skip = 0;
+        take -= part.chars().count();
+        spans.push(Span::styled(part, span.style));
+        if take == 0 {
+            break;
+        }
+    }
+    Line::from(spans)
 }
 
 /// The card editor dialog, and its title and description fields within it.
@@ -1660,5 +1689,57 @@ mod tests {
                 .iter()
                 .all(|&(r, _, _)| { term.backend().buffer()[(r.x + 2, r.y)].bg != HOVER_BG })
         );
+    }
+
+    /// (x, y) of the first cell where `needle` starts on screen.
+    fn find(screen: &str, needle: &str) -> (u16, u16) {
+        screen
+            .lines()
+            .enumerate()
+            .find_map(|(y, row)| {
+                let b = row.find(needle)?;
+                Some((row[..b].chars().count() as u16, y as u16))
+            })
+            .unwrap_or_else(|| panic!("{needle:?} not on screen:\n{screen}"))
+    }
+
+    #[test]
+    fn markdown_descriptions_are_summarised_rendered_and_highlighted() {
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut app = board_with_card("alpha", "## Repro\n\n- [ ] run **make**\n- see `log`");
+
+        // Card face: the first rendered line, markers stripped.
+        let screen = frame(&mut term, &mut app);
+        assert!(
+            screen.contains("  Repro") && !screen.contains("##"),
+            "{screen}"
+        );
+
+        // Details view: rendered, no markers.
+        key(&mut app, KeyCode::Enter);
+        let screen = frame(&mut term, &mut app);
+        assert!(
+            screen.contains("☐ run make") && screen.contains("• see log"),
+            "{screen}"
+        );
+        assert!(!screen.contains("**") && !screen.contains('`'), "{screen}");
+        let at = find(&screen, "make");
+        let cell = &term.backend().buffer()[at];
+        assert!(cell.modifier.contains(Modifier::BOLD), "{cell:?}");
+        key(&mut app, KeyCode::Esc);
+
+        // Editor: the source as typed, with markers dimmed and content styled.
+        key(&mut app, KeyCode::Char('e'));
+        let screen = frame(&mut term, &mut app);
+        assert!(
+            screen.contains("- [ ] run **make**") && screen.contains("- see `log`"),
+            "{screen}"
+        );
+        let buf = term.backend().buffer();
+        assert_eq!(buf[find(&screen, "**make")].fg, MUTED_FG);
+        let (x, y) = find(&screen, "make**");
+        assert!(buf[(x, y)].modifier.contains(Modifier::BOLD));
+        let (x, y) = find(&screen, "`log`");
+        assert_eq!(buf[(x + 1, y)].fg, Color::Green);
     }
 }

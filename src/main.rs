@@ -2,6 +2,7 @@ mod app;
 mod db;
 mod editor;
 mod input;
+mod markdown;
 mod model;
 mod ui;
 mod viewport;

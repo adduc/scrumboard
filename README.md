@@ -20,6 +20,8 @@ yellow `▌` bar; a grabbed card gets a magenta one. The card under the mouse
 pointer is gently highlighted (a grey `▏` bar and background); any key press
 clears it.
 
+Descriptions can use [Markdown](#markdown-in-descriptions).
+
 ## Install / run
 
 Requires a recent stable Rust toolchain (edition 2024). SQLite is compiled in,
@@ -143,6 +145,21 @@ While a column is collapsed:
   added to the end of the column. The strip's border turns yellow while a
   dragged card is over it, and magenta while it holds a grabbed card.
 
+## Markdown in descriptions
+
+Card descriptions are stored as typed and shown as Markdown (CommonMark, plus
+`~~strikethrough~~` and `- [ ]` / `- [x]` task lists):
+
+| Where | How it looks |
+|---|---|
+| Card on the board | The first line of the rendered text, plain: `## Repro steps` shows as *Repro steps*, `- [ ] ship` as *☐ ship* |
+| Card details (`Enter`) | Rendered: headings, bold / italic / strikethrough, `•` and `1.` lists, `☐` / `☑` tasks, `▎` quotes, code with a `│` gutter, rules, and links with their URL after them |
+| Card editor | The text exactly as typed, coloured: markup (`**`, `#`, `` ` ``, a link's URL) is dimmed, so the cursor stays where you typed |
+
+A single line break is kept as a line break (as in GitHub and GitLab comments),
+so plain-text descriptions look the same as before. Code blocks are not
+highlighted by language.
+
 ## Mouse
 
 | Action | Effect |
@@ -206,6 +223,7 @@ cargo clippy --all-targets -- -D warnings
 | `ui.rs` | Layout and rendering; end-to-end tests on ratatui's `TestBackend` |
 | `viewport.rs` | Scroll math (visible columns, clamping, follow, pan, edge zones) |
 | `editor.rs` | Small single/multi-line text editor used in dialogs |
+| `markdown.rs` | Markdown in descriptions: editor highlighting, details rendering, card summary |
 
 ## License
 
