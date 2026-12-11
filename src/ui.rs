@@ -405,7 +405,7 @@ enum CardStyle {
 /// on typical dark-theme backgrounds. A fixed 256-color gray rather than ANSI
 /// `DarkGray`, whose shade varies by theme and is often ~2.5:1 or worse.
 const MUTED_FG: Color = Color::Indexed(245);
-/// Border of an unfocused column: decorative, so it recedes below text
+/// Border of an unfocused column or editor field: decorative, so it recedes below text
 /// contrast. A fixed gray, a shade under most themes' `DarkGray`.
 const IDLE_BORDER_FG: Color = Color::Indexed(239);
 /// Title of an unfocused column or editor field: a step brighter than `MUTED_FG`.
@@ -719,7 +719,7 @@ fn render_field(f: &mut Frame, area: Rect, label: &str, ed: &TextEditor, focused
     let (border, title) = if focused {
         (Color::Yellow, Color::Yellow)
     } else {
-        (Color::DarkGray, COLUMN_TITLE_FG)
+        (IDLE_BORDER_FG, COLUMN_TITLE_FG)
     };
     let block = Block::bordered()
         .border_style(Style::new().fg(border))
@@ -1040,6 +1040,8 @@ mod tests {
         );
         let border = term.backend().buffer()[(description.x, description.y)].fg;
         assert_eq!(border, Color::Yellow, "focused border is highlighted");
+        let idle = term.backend().buffer()[(title.x, title.y)].fg;
+        assert_eq!(idle, IDLE_BORDER_FG, "unfocused border recedes");
         type_str(&mut app, "notes");
 
         // A click on the title's border counts too.
