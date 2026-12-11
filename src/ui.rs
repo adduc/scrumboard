@@ -393,25 +393,43 @@ enum CardStyle {
 const ACTIVE_BG: Color = Color::Indexed(238);
 /// Background of the card under the mouse: a step quieter than `ACTIVE_BG`.
 const HOVER_BG: Color = Color::Indexed(236);
-/// Description text: dimmer than the title, readable on both backgrounds.
+/// Description text on the default background: dimmer than the title.
 const DESC_FG: Color = Color::Indexed(245);
+/// Description text on `HOVER_BG`: lifted to keep ≥ 4.5:1 contrast.
+const HOVER_DESC_FG: Color = Color::Indexed(248);
+/// Description text on `ACTIVE_BG`: lifted to keep ≥ 4.5:1 contrast
+/// (`DESC_FG` there is only ~2.8:1).
+const ACTIVE_DESC_FG: Color = Color::Indexed(250);
 
 /// A borderless two-line card: an accent bar in the first cell, then the bold
 /// title, then the first description line indented beneath it.
 fn render_card(f: &mut Frame, rect: Rect, item: &Item, style: CardStyle) {
-    // (accent bar, bar color, background, title color)
-    let (bar, accent, bg, title_fg) = match style {
-        CardStyle::Normal => (" ", Color::Reset, Color::Reset, Color::White),
-        CardStyle::Hovered => ("▏", Color::Gray, HOVER_BG, Color::White),
-        CardStyle::Selected => ("▌", Color::Yellow, ACTIVE_BG, Color::Yellow),
-        CardStyle::Held => ("▌", Color::Magenta, ACTIVE_BG, Color::Magenta),
-        CardStyle::Placeholder => ("┆", Color::DarkGray, Color::Reset, Color::DarkGray),
-        CardStyle::Ghost => ("▌", Color::Magenta, ACTIVE_BG, Color::Magenta),
-    };
-    let desc_fg = if style == CardStyle::Placeholder {
-        Color::DarkGray
-    } else {
-        DESC_FG
+    // (accent bar, bar color, background, title color, description color)
+    let (bar, accent, bg, title_fg, desc_fg) = match style {
+        CardStyle::Normal => (" ", Color::Reset, Color::Reset, Color::White, DESC_FG),
+        CardStyle::Hovered => ("▏", Color::Gray, HOVER_BG, Color::White, HOVER_DESC_FG),
+        CardStyle::Selected => ("▌", Color::Yellow, ACTIVE_BG, Color::Yellow, ACTIVE_DESC_FG),
+        CardStyle::Held => (
+            "▌",
+            Color::Magenta,
+            ACTIVE_BG,
+            Color::Magenta,
+            ACTIVE_DESC_FG,
+        ),
+        CardStyle::Placeholder => (
+            "┆",
+            Color::DarkGray,
+            Color::Reset,
+            Color::DarkGray,
+            Color::DarkGray,
+        ),
+        CardStyle::Ghost => (
+            "▌",
+            Color::Magenta,
+            ACTIVE_BG,
+            Color::Magenta,
+            ACTIVE_DESC_FG,
+        ),
     };
     let prefix = if style == CardStyle::Held { "⇄ " } else { "" };
     let desc = item.description.lines().next().unwrap_or("");
@@ -1484,6 +1502,42 @@ mod tests {
         key(&mut app, KeyCode::Enter);
         assert!(matches!(app.mode, Mode::Normal));
         assert_eq!(app.selected_item().unwrap().title, "alpha2");
+    }
+
+    /// WCAG relative-luminance contrast ratio between two xterm grayscale-ramp
+    /// colors (indices 232..=255, level 8 + 10·n).
+    fn gray_contrast(a: Color, b: Color) -> f64 {
+        let lum = |c: Color| {
+            let Color::Indexed(i @ 232..=255) = c else {
+                panic!("{c:?} is not on the grayscale ramp");
+            };
+            let s = f64::from(8 + 10 * (i - 232)) / 255.0;
+            let lin = if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            };
+            lin + 0.05
+        };
+        let (la, lb) = (lum(a), lum(b));
+        la.max(lb) / la.min(lb)
+    }
+
+    #[test]
+    fn card_descriptions_are_readable_on_highlighted_backgrounds() {
+        for (bg, fg) in [(HOVER_BG, HOVER_DESC_FG), (ACTIVE_BG, ACTIVE_DESC_FG)] {
+            let ratio = gray_contrast(bg, fg);
+            assert!(ratio >= 4.5, "{fg:?} on {bg:?} is only {ratio:.2}:1");
+        }
+
+        // The selected card's description is drawn in the lifted color.
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut app = board_with_card("alpha", "some details");
+        frame(&mut term, &mut app);
+        let (r, ..) = app.layout.cards[0];
+        let cell = &term.backend().buffer()[(r.x + 3, r.y + 1)];
+        assert_eq!(cell.symbol(), "s");
+        assert_eq!((cell.fg, cell.bg), (ACTIVE_DESC_FG, ACTIVE_BG));
     }
 
     #[test]
