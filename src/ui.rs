@@ -407,7 +407,7 @@ enum CardStyle {
 const MUTED_FG: Color = Color::Indexed(245);
 /// Border of an unfocused column or editor field: decorative, so it recedes below text
 /// contrast. A fixed gray, a shade under most themes' `DarkGray`.
-const IDLE_BORDER_FG: Color = Color::Indexed(238);
+const IDLE_BORDER_FG: Color = Color::Indexed(237);
 /// Title of an unfocused column or editor field: a step brighter than `MUTED_FG`.
 const COLUMN_TITLE_FG: Color = Color::Indexed(248);
 /// Background of the selected / held / dragged card.
