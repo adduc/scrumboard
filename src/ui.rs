@@ -208,7 +208,7 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
         } else if focused {
             (Color::Cyan, Color::Cyan)
         } else {
-            (Color::DarkGray, COLUMN_TITLE_FG)
+            (IDLE_BORDER_FG, COLUMN_TITLE_FG)
         };
         let (border, title) = (Style::new().fg(border), Style::new().fg(title));
         if col.column.collapsed {
@@ -405,6 +405,9 @@ enum CardStyle {
 /// on typical dark-theme backgrounds. A fixed 256-color gray rather than ANSI
 /// `DarkGray`, whose shade varies by theme and is often ~2.5:1 or worse.
 const MUTED_FG: Color = Color::Indexed(245);
+/// Border of an unfocused column: decorative, so it recedes below text
+/// contrast. A fixed gray, a shade under most themes' `DarkGray`.
+const IDLE_BORDER_FG: Color = Color::Indexed(239);
 /// Title of an unfocused column or editor field: a step brighter than `MUTED_FG`.
 const COLUMN_TITLE_FG: Color = Color::Indexed(248);
 /// Background of the selected / held / dragged card.
@@ -1581,7 +1584,7 @@ mod tests {
         let title = &buf[(r.x + 4, r.y)]; // after "╭ ▾ "
         assert_eq!(title.symbol(), name.to_string());
         assert_eq!(title.fg, COLUMN_TITLE_FG);
-        assert_eq!(buf[(r.x, r.y)].fg, Color::DarkGray);
+        assert_eq!(buf[(r.x, r.y)].fg, IDLE_BORDER_FG);
 
         // The footer's key hints.
         let hint = &buf[(0, buf.area.height - 1)];
