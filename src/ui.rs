@@ -177,7 +177,7 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
         name = name.italic(); // a fallback, not a name the user chose
     }
     f.render_widget(Line::from(name), left);
-    f.render_widget(Line::from(hint).dark_gray(), right);
+    f.render_widget(Line::from(hint).fg(MUTED_FG), right);
 }
 
 fn render_board(f: &mut Frame, app: &App, board: Rect) {
@@ -198,18 +198,21 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
     for &(rect, c) in &layout.columns {
         let col = &app.board[c];
         let focused = c == app.sel_col;
-        let border = if drop_col == Some(c) {
-            Style::new().fg(Color::Yellow)
+        // Titles share the border's accent color, except on idle columns,
+        // where the border recedes but the title must stay readable.
+        let (border, title) = if drop_col == Some(c) {
+            (Color::Yellow, Color::Yellow)
         } else if focused && grabbing && col.column.collapsed {
             // The held card is in here, hidden: show it's being carried.
-            Style::new().fg(Color::Magenta)
+            (Color::Magenta, Color::Magenta)
         } else if focused {
-            Style::new().fg(Color::Cyan)
+            (Color::Cyan, Color::Cyan)
         } else {
-            Style::new().fg(Color::DarkGray)
+            (IDLE_BORDER_FG, COLUMN_TITLE_FG)
         };
+        let (border, title) = (Style::new().fg(border), Style::new().fg(title));
         if col.column.collapsed {
-            render_collapsed(f, rect, col, focused, border);
+            render_collapsed(f, rect, col, focused, border, title);
             continue;
         }
         let shown = layout.cards.iter().filter(|x| x.1 == c).count();
@@ -223,6 +226,7 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
                 BorderType::Rounded
             })
             .border_style(border)
+            .title_style(title)
             .title(Line::from(format!(" ▾ {} ({}) ", col.column.name, col.items.len())).bold());
         if above > 0 {
             block = block.title(Line::from(format!(" ▲ {above} ")).right_aligned());
@@ -231,7 +235,7 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
             block = block.title_bottom(Line::from(format!(" ▼ {below} more ")).right_aligned());
         }
         if col.items.is_empty() {
-            let hint = Paragraph::new("(empty)").centered().dark_gray();
+            let hint = Paragraph::new("(empty)").centered().fg(MUTED_FG);
             f.render_widget(hint, block.inner(rect).inner(Margin::new(0, 1)));
         }
         f.render_widget(block, rect);
@@ -318,7 +322,14 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
 
 /// A collapsed column: a narrow strip with `▸` in its top border, its card
 /// count, then its name written top to bottom.
-fn render_collapsed(f: &mut Frame, rect: Rect, col: &ColumnView, focused: bool, border: Style) {
+fn render_collapsed(
+    f: &mut Frame,
+    rect: Rect,
+    col: &ColumnView,
+    focused: bool,
+    border: Style,
+    title: Style,
+) {
     let block = Block::bordered()
         .border_type(if focused {
             BorderType::Thick
@@ -326,6 +337,7 @@ fn render_collapsed(f: &mut Frame, rect: Rect, col: &ColumnView, focused: bool, 
             BorderType::Rounded
         })
         .border_style(border)
+        .title_style(title)
         .title(Line::from(" ▸ ").bold());
     let inner = block.inner(rect);
     let mut lines = vec![
@@ -346,7 +358,7 @@ fn render_collapsed(f: &mut Frame, rect: Rect, col: &ColumnView, focused: bool, 
             .map(|ch| Line::from(ch.to_string()).bold()),
     );
     if cut && room > 0 {
-        lines.push(Line::from("…").dark_gray());
+        lines.push(Line::from("…").fg(MUTED_FG));
     }
     f.render_widget(Paragraph::new(lines).centered().block(block), rect);
 }
@@ -389,29 +401,56 @@ enum CardStyle {
     Ghost,
 }
 
+/// Secondary text (key hints, placeholders): muted but ≥ 4.5:1 on black and
+/// on typical dark-theme backgrounds. A fixed 256-color gray rather than ANSI
+/// `DarkGray`, whose shade varies by theme and is often ~2.5:1 or worse.
+const MUTED_FG: Color = Color::Indexed(245);
+/// Border of an unfocused column or editor field: decorative, so it recedes below text
+/// contrast. A fixed gray, a shade under most themes' `DarkGray`.
+const IDLE_BORDER_FG: Color = Color::Indexed(237);
+/// Title of an unfocused column or editor field: a step brighter than `MUTED_FG`.
+const COLUMN_TITLE_FG: Color = Color::Indexed(248);
 /// Background of the selected / held / dragged card.
 const ACTIVE_BG: Color = Color::Indexed(238);
 /// Background of the card under the mouse: a step quieter than `ACTIVE_BG`.
 const HOVER_BG: Color = Color::Indexed(236);
-/// Description text: dimmer than the title, readable on both backgrounds.
+/// Description text on the default background: dimmer than the title.
 const DESC_FG: Color = Color::Indexed(245);
+/// Description text on `HOVER_BG`: lifted to keep ≥ 4.5:1 contrast.
+const HOVER_DESC_FG: Color = Color::Indexed(248);
+/// Description text on `ACTIVE_BG`: lifted to keep ≥ 4.5:1 contrast
+/// (`DESC_FG` there is only ~2.8:1).
+const ACTIVE_DESC_FG: Color = Color::Indexed(250);
 
 /// A borderless two-line card: an accent bar in the first cell, then the bold
 /// title, then the first description line indented beneath it.
 fn render_card(f: &mut Frame, rect: Rect, item: &Item, style: CardStyle) {
-    // (accent bar, bar color, background, title color)
-    let (bar, accent, bg, title_fg) = match style {
-        CardStyle::Normal => (" ", Color::Reset, Color::Reset, Color::White),
-        CardStyle::Hovered => ("▏", Color::Gray, HOVER_BG, Color::White),
-        CardStyle::Selected => ("▌", Color::Yellow, ACTIVE_BG, Color::Yellow),
-        CardStyle::Held => ("▌", Color::Magenta, ACTIVE_BG, Color::Magenta),
-        CardStyle::Placeholder => ("┆", Color::DarkGray, Color::Reset, Color::DarkGray),
-        CardStyle::Ghost => ("▌", Color::Magenta, ACTIVE_BG, Color::Magenta),
-    };
-    let desc_fg = if style == CardStyle::Placeholder {
-        Color::DarkGray
-    } else {
-        DESC_FG
+    // (accent bar, bar color, background, title color, description color)
+    let (bar, accent, bg, title_fg, desc_fg) = match style {
+        CardStyle::Normal => (" ", Color::Reset, Color::Reset, Color::White, DESC_FG),
+        CardStyle::Hovered => ("▏", Color::Gray, HOVER_BG, Color::White, HOVER_DESC_FG),
+        CardStyle::Selected => ("▌", Color::Yellow, ACTIVE_BG, Color::Yellow, ACTIVE_DESC_FG),
+        CardStyle::Held => (
+            "▌",
+            Color::Magenta,
+            ACTIVE_BG,
+            Color::Magenta,
+            ACTIVE_DESC_FG,
+        ),
+        CardStyle::Placeholder => (
+            "┆",
+            Color::DarkGray,
+            Color::Reset,
+            Color::DarkGray,
+            Color::DarkGray,
+        ),
+        CardStyle::Ghost => (
+            "▌",
+            Color::Magenta,
+            ACTIVE_BG,
+            Color::Magenta,
+            ACTIVE_DESC_FG,
+        ),
     };
     let prefix = if style == CardStyle::Held { "⇄ " } else { "" };
     let desc = item.description.lines().next().unwrap_or("");
@@ -481,7 +520,7 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
 
     let left = match &app.status {
         Some(s) => Line::from(s.as_str()).yellow(),
-        None => Line::from(hints(&app.mode)).dark_gray(),
+        None => Line::from(hints(&app.mode)).fg(MUTED_FG),
     };
     f.render_widget(left, left_area);
     f.render_widget(Line::from(right).cyan(), right_area);
@@ -613,15 +652,15 @@ fn details_content(
     let width = details_area(screen).width.saturating_sub(2);
     let mut lines = vec![
         Line::from(vec![
-            "Column:  ".dark_gray(),
+            "Column:  ".fg(MUTED_FG),
             app.board[c].column.name.clone().into(),
         ]),
-        Line::from(vec!["Created: ".dark_gray(), item.created.clone().into()]),
-        Line::from(vec!["Updated: ".dark_gray(), item.updated.clone().into()]),
+        Line::from(vec!["Created: ".fg(MUTED_FG), item.created.clone().into()]),
+        Line::from(vec!["Updated: ".fg(MUTED_FG), item.updated.clone().into()]),
         Line::default(),
     ];
     if item.description.is_empty() {
-        lines.push(Line::from("(no description)").dark_gray().italic());
+        lines.push(Line::from("(no description)").fg(MUTED_FG).italic());
     } else {
         lines.extend(item.description.lines().map(|l| Line::from(l.to_string())));
     }
@@ -629,12 +668,12 @@ fn details_content(
     lines.push(Line::default());
     if app.show_history {
         let rule = "─".repeat((width as usize).saturating_sub("History ".len()));
-        lines.push(Line::from(format!("History {rule}")).dark_gray());
+        lines.push(Line::from(format!("History {rule}")).fg(MUTED_FG));
         if history.is_empty() {
-            lines.push(Line::from("(no history)").dark_gray().italic());
+            lines.push(Line::from("(no history)").fg(MUTED_FG).italic());
         }
         for e in history {
-            let mut spans = vec![format!("{}  ", e.at).dark_gray()];
+            let mut spans = vec![format!("{}  ", e.at).fg(MUTED_FG)];
             spans.extend(describe_change(&e.change));
             lines.push(Line::from(spans));
         }
@@ -645,7 +684,7 @@ fn details_content(
         };
         lines.push(
             Line::from(format!("History: {entries} · press h to show"))
-                .dark_gray()
+                .fg(MUTED_FG)
                 .italic(),
         );
     }
@@ -669,20 +708,22 @@ fn describe_change(change: &Change) -> Vec<Span<'static>> {
         Change::Moved { from, to } => vec![
             "Moved ".into(),
             from.clone().bold(),
-            " → ".dark_gray(),
+            " → ".fg(MUTED_FG),
             to.clone().bold(),
         ],
     }
 }
 
 fn render_field(f: &mut Frame, area: Rect, label: &str, ed: &TextEditor, focused: bool) {
-    let style = if focused {
-        Style::new().fg(Color::Yellow)
+    // An idle field's border recedes; its label stays readable.
+    let (border, title) = if focused {
+        (Color::Yellow, Color::Yellow)
     } else {
-        Style::new().fg(Color::DarkGray)
+        (IDLE_BORDER_FG, COLUMN_TITLE_FG)
     };
     let block = Block::bordered()
-        .border_style(style)
+        .border_style(Style::new().fg(border))
+        .title_style(Style::new().fg(title))
         .title(format!(" {label} "));
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -767,7 +808,7 @@ fn render_confirm(f: &mut Frame, confirm: &Confirm) {
     };
     let area = centered(f.area(), 50, 5);
     f.render_widget(Clear, area);
-    let p = Paragraph::new(vec![Line::from(msg), Line::from(keys).dark_gray()])
+    let p = Paragraph::new(vec![Line::from(msg), Line::from(keys).fg(MUTED_FG)])
         .centered()
         .wrap(Wrap { trim: true })
         .block(modal_block(title.to_string()).border_style(Style::new().fg(Color::Red)));
@@ -999,6 +1040,8 @@ mod tests {
         );
         let border = term.backend().buffer()[(description.x, description.y)].fg;
         assert_eq!(border, Color::Yellow, "focused border is highlighted");
+        let idle = term.backend().buffer()[(title.x, title.y)].fg;
+        assert_eq!(idle, IDLE_BORDER_FG, "unfocused border recedes");
         type_str(&mut app, "notes");
 
         // A click on the title's border counts too.
@@ -1115,7 +1158,7 @@ mod tests {
         let hint_x = buf.area.width - "B rename ".len() as u16;
         assert_eq!(
             (buf[(hint_x, 0)].symbol(), buf[(hint_x, 0)].fg),
-            ("B", Color::DarkGray)
+            ("B", MUTED_FG)
         );
 
         key(&mut app, KeyCode::Char('B'));
@@ -1484,6 +1527,90 @@ mod tests {
         key(&mut app, KeyCode::Enter);
         assert!(matches!(app.mode, Mode::Normal));
         assert_eq!(app.selected_item().unwrap().title, "alpha2");
+    }
+
+    /// WCAG relative-luminance contrast ratio between two xterm grayscale-ramp
+    /// colors (indices 232..=255, level 8 + 10·n).
+    fn gray_contrast(a: Color, b: Color) -> f64 {
+        let lum = |c: Color| {
+            let Color::Indexed(i @ 232..=255) = c else {
+                panic!("{c:?} is not on the grayscale ramp");
+            };
+            let s = f64::from(8 + 10 * (i - 232)) / 255.0;
+            let lin = if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            };
+            lin + 0.05
+        };
+        let (la, lb) = (lum(a), lum(b));
+        la.max(lb) / la.min(lb)
+    }
+
+    #[test]
+    fn card_descriptions_are_readable_on_highlighted_backgrounds() {
+        for (bg, fg) in [(HOVER_BG, HOVER_DESC_FG), (ACTIVE_BG, ACTIVE_DESC_FG)] {
+            let ratio = gray_contrast(bg, fg);
+            assert!(ratio >= 4.5, "{fg:?} on {bg:?} is only {ratio:.2}:1");
+        }
+
+        // The selected card's description is drawn in the lifted color.
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut app = board_with_card("alpha", "some details");
+        frame(&mut term, &mut app);
+        let (r, ..) = app.layout.cards[0];
+        let cell = &term.backend().buffer()[(r.x + 3, r.y + 1)];
+        assert_eq!(cell.symbol(), "s");
+        assert_eq!((cell.fg, cell.bg), (ACTIVE_DESC_FG, ACTIVE_BG));
+    }
+
+    #[test]
+    fn column_titles_and_key_hints_are_readable() {
+        // Against #1c1c1c, a typical dark-theme background (black is easier).
+        let dark_bg = Color::Indexed(234);
+        for fg in [MUTED_FG, COLUMN_TITLE_FG] {
+            let ratio = gray_contrast(dark_bg, fg);
+            assert!(ratio >= 4.5, "{fg:?} on {dark_bg:?} is only {ratio:.2}:1");
+        }
+
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut app = board_with_card("alpha", "");
+        frame(&mut term, &mut app);
+        let buf = term.backend().buffer().clone();
+
+        // An unfocused column: dim border, readable title.
+        let (r, c) = app.layout.columns[1];
+        assert_ne!(c, app.sel_col);
+        let name = app.board[c].column.name.chars().next().unwrap();
+        let title = &buf[(r.x + 4, r.y)]; // after "╭ ▾ "
+        assert_eq!(title.symbol(), name.to_string());
+        assert_eq!(title.fg, COLUMN_TITLE_FG);
+        assert_eq!(buf[(r.x, r.y)].fg, IDLE_BORDER_FG);
+
+        // The footer's key hints.
+        let hint = &buf[(0, buf.area.height - 1)];
+        assert_eq!(hint.symbol(), "q");
+        assert_eq!(hint.fg, MUTED_FG);
+
+        // The details dialog's labels and placeholders.
+        key(&mut app, KeyCode::Enter);
+        frame(&mut term, &mut app);
+        let buf = term.backend().buffer();
+        for label in ["Column:", "Created:", "(no description)", "History:"] {
+            let (x, y) = find_text(buf, label).unwrap_or_else(|| panic!("{label} not shown"));
+            assert_eq!(buf[(x, y)].fg, MUTED_FG, "{label}");
+        }
+    }
+
+    /// Top-left cell of the first occurrence of `text` on screen.
+    fn find_text(buf: &ratatui::buffer::Buffer, text: &str) -> Option<(u16, u16)> {
+        let w = buf.area.width;
+        (0..buf.area.height).find_map(|y| {
+            let row: String = (0..w).map(|x| buf[(x, y)].symbol()).collect();
+            let col = row.find(text)?;
+            Some((row[..col].chars().count() as u16, y))
+        })
     }
 
     #[test]
