@@ -90,10 +90,8 @@ pub fn compute_layout(area: Rect, app: &App) -> LayoutCache {
             continue;
         }
         let body = rect.inner(Margin::new(1, 1));
-        for (row, idx) in (col.scroll..col.items.len())
-            .enumerate()
-            .take(visible_cards)
-        {
+        let shown = col.visible.iter().skip(col.scroll).take(visible_cards);
+        for (row, &idx) in shown.enumerate() {
             let y = body.y + row as u16 * CARD_HEIGHT;
             if y + CARD_HEIGHT > body.bottom() {
                 break;
@@ -179,12 +177,24 @@ fn render(f: &mut Frame, app: &App) {
     }
 }
 
-/// Title line: the name in bold yellow (the selected-card color), no background.
+/// Title line: the name in bold yellow (the selected-card color), no
+/// background. While a filter is set, it's shown on the right, so a board
+/// with cards hidden never looks like a board with cards missing.
 fn render_header(f: &mut Frame, app: &App, area: Rect) {
-    let hint = "B rename ";
+    let mut right_spans = Vec::new();
+    if app.filtering() {
+        let (shown, total) = app.shown_count();
+        right_spans.extend([
+            Span::from(" filter ").black().on_yellow().bold(),
+            Span::from(format!(" {} ", app.filter)).yellow().bold(),
+            Span::from(format!("{shown} of {total} · F clear · ")).fg(MUTED_FG),
+        ]);
+    }
+    right_spans.push(Span::from("B rename ").fg(MUTED_FG));
+    let right_line = Line::from(right_spans);
     let [left, right] = Layout::horizontal([
         Constraint::Min(0),
-        Constraint::Length(hint.chars().count() as u16),
+        Constraint::Length(right_line.width() as u16),
     ])
     .areas(area);
     let mut name = Span::from(format!(" {}", app.display_name()))
@@ -194,7 +204,7 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
         name = name.italic(); // a fallback, not a name the user chose
     }
     f.render_widget(Line::from(name), left);
-    f.render_widget(Line::from(hint).fg(MUTED_FG), right);
+    f.render_widget(right_line, right);
 }
 
 fn render_board(f: &mut Frame, app: &App, board: Rect) {
@@ -229,12 +239,17 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
         };
         let (border, title) = (Style::new().fg(border), Style::new().fg(title));
         if col.column.collapsed {
-            render_collapsed(f, rect, col, focused, border, title);
+            render_collapsed(f, rect, col, app.filtering(), focused, border, title);
             continue;
         }
         let shown = layout.cards.iter().filter(|x| x.1 == c).count();
         let above = col.scroll;
-        let below = col.items.len().saturating_sub(col.scroll + shown);
+        let below = col.visible.len().saturating_sub(col.scroll + shown);
+        let count = if app.filtering() {
+            format!("{}/{}", col.visible.len(), col.items.len())
+        } else {
+            col.items.len().to_string()
+        };
 
         let mut block = Block::bordered()
             .border_type(if focused {
@@ -244,15 +259,20 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
             })
             .border_style(border)
             .title_style(title)
-            .title(Line::from(format!(" ▾ {} ({}) ", col.column.name, col.items.len())).bold());
+            .title(Line::from(format!(" ▾ {} ({count}) ", col.column.name)).bold());
         if above > 0 {
             block = block.title(Line::from(format!(" ▲ {above} ")).right_aligned());
         }
         if below > 0 {
             block = block.title_bottom(Line::from(format!(" ▼ {below} more ")).right_aligned());
         }
-        if col.items.is_empty() {
-            let hint = Paragraph::new("(empty)").centered().fg(MUTED_FG);
+        if col.visible.is_empty() {
+            let text = if col.items.is_empty() {
+                "(empty)"
+            } else {
+                "(no matches)"
+            };
+            let hint = Paragraph::new(text).centered().fg(MUTED_FG);
             f.render_widget(hint, block.inner(rect).inner(Margin::new(0, 1)));
         }
         f.render_widget(block, rect);
@@ -338,11 +358,13 @@ fn render_board(f: &mut Frame, app: &App, board: Rect) {
 }
 
 /// A collapsed column: a narrow strip with `▸` in its top border, its card
-/// count, then its name written top to bottom.
+/// count (with a filter: the number of matching cards, in yellow), then its
+/// name written top to bottom.
 fn render_collapsed(
     f: &mut Frame,
     rect: Rect,
     col: &ColumnView,
+    filtering: bool,
     focused: bool,
     border: Style,
     title: Style,
@@ -357,10 +379,12 @@ fn render_collapsed(
         .title_style(title)
         .title(Line::from(" ▸ ").bold());
     let inner = block.inner(rect);
-    let mut lines = vec![
-        Line::from(col.items.len().to_string()).bold().cyan(),
-        Line::default(),
-    ];
+    let count = if filtering {
+        Line::from(col.visible.len().to_string()).bold().yellow()
+    } else {
+        Line::from(col.items.len().to_string()).bold().cyan()
+    };
+    let mut lines = vec![count, Line::default()];
     let name: Vec<char> = col.column.name.chars().collect();
     let room = (inner.height as usize).saturating_sub(lines.len());
     let cut = name.len() > room;
@@ -517,7 +541,27 @@ fn render_ghost(f: &mut Frame, app: &App, d: &DragState) {
     render_card(f, rect, &app.board[c].items[i], CardStyle::Ghost);
 }
 
+/// While typing a filter, the footer is its prompt: `Filter:`, the text
+/// being typed, and how many cards it shows.
+fn render_filter_prompt(f: &mut Frame, app: &App, area: Rect, query: &TextEditor) {
+    let (shown, total) = app.shown_count();
+    let right = format!(" {shown} of {total} cards · ⏎ apply · Esc cancel ");
+    let label = " Filter: ";
+    let [label_area, field, right_area] = Layout::horizontal([
+        Constraint::Length(label.len() as u16),
+        Constraint::Min(1),
+        Constraint::Length(right.chars().count() as u16),
+    ])
+    .areas(area);
+    f.render_widget(Line::from(label).cyan().bold(), label_area);
+    render_editor(f, field, query, true);
+    f.render_widget(Line::from(right).fg(MUTED_FG), right_area);
+}
+
 fn render_footer(f: &mut Frame, app: &App, area: Rect) {
+    if let Mode::Modal(Modal::Filter { query, .. }) = &app.mode {
+        return render_filter_prompt(f, app, area, query);
+    }
     let n = app.board.len();
     let shown = app.layout.columns.len();
     let right = if n > shown {
@@ -547,7 +591,7 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
 fn hints(mode: &Mode) -> &'static str {
     match mode {
         Mode::Normal => {
-            "q quit · hjkl move · / search · ⏎ view · n new · e edit · d del · ␣ grab · H/L shift · \
+            "q quit · hjkl move · / search · f filter · ⏎ view · n new · e edit · d del · ␣ grab · H/L shift · \
              c collapse · N/R/D column · </> move col · [ ] scroll"
         }
         Mode::Grab { .. } => "GRAB · hjkl move card · ␣/⏎ drop · Esc cancel",
@@ -561,6 +605,8 @@ fn hints(mode: &Mode) -> &'static str {
         Mode::Modal(Modal::Details { .. }) => {
             "h history · j/k PgUp/PgDn scroll · e edit · Esc close"
         }
+        // Drawn by `render_filter_prompt` instead.
+        Mode::Modal(Modal::Filter { .. }) => "",
         Mode::Modal(Modal::Search { .. }) => {
             "type to search · ↑↓ / Ctrl+N/P select · PgUp/PgDn page · ⏎ go to card · Esc close"
         }
@@ -642,6 +688,8 @@ fn render_modal(f: &mut Frame, app: &App, modal: &Modal) {
             f.render_widget(p.scroll((*scroll, 0)).block(block), area);
         }
         Modal::Search { query, sel, scroll } => render_search(f, app, query, *sel, *scroll),
+        // Typed in the footer, so the filtered board stays in view.
+        Modal::Filter { .. } => {}
     }
 }
 
@@ -2008,5 +2056,168 @@ mod tests {
         let rows = result_rows(&term, &app);
         assert!(rows.last().unwrap().starts_with("▌ card 20"), "{rows:?}");
         assert!(rows[0].starts_with("  card 06"), "{rows:?}");
+    }
+
+    /// Backlog: "fix login", "write docs", "login copy". To Do: "deploy",
+    /// "login audit". In Progress: "refactor db".
+    fn filter_board() -> App {
+        let db = Db::open_in_memory().unwrap();
+        let cols: Vec<i64> = db.load_board().unwrap().iter().map(|c| c.0.id).collect();
+        for t in ["fix login", "write docs", "login copy"] {
+            db.create_item(cols[0], t, "").unwrap();
+        }
+        for t in ["deploy", "login audit"] {
+            db.create_item(cols[1], t, "").unwrap();
+        }
+        db.create_item(cols[2], "refactor db", "").unwrap();
+        App::new(db).unwrap()
+    }
+
+    /// Titles in column `c`, in saved order (hidden cards included).
+    fn saved_titles(app: &App, c: usize) -> Vec<String> {
+        let board = app.db.load_board().unwrap();
+        board[c].1.iter().map(|i| i.title.clone()).collect()
+    }
+
+    fn apply_filter(app: &mut App, text: &str) {
+        key(app, KeyCode::Char('f'));
+        type_str(app, text);
+        key(app, KeyCode::Enter);
+    }
+
+    #[test]
+    fn filter_hides_cards_as_you_type() {
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut app = filter_board();
+        key(&mut app, KeyCode::Char('f'));
+        type_str(&mut app, "login");
+        let screen = frame(&mut term, &mut app);
+        assert!(screen.contains("Filter: login"), "{screen}");
+        assert!(screen.contains("3 of 6 cards"), "{screen}");
+        assert!(
+            !screen.contains("write docs") && !screen.contains("deploy"),
+            "{screen}"
+        );
+        assert!(screen.contains("Backlog (2/3)") && screen.contains("To Do (1/2)"));
+        assert!(screen.contains("In Progress (0/1)") && screen.contains("(no matches)"));
+
+        key(&mut app, KeyCode::Enter);
+        let screen = frame(&mut term, &mut app);
+        let header = screen.lines().next().unwrap();
+        assert!(
+            header.contains(" filter  login 3 of 6 · F clear"),
+            "{header}"
+        );
+        assert!(screen.contains("Showing 3 of 6 cards"), "{screen}");
+
+        // Editing it starts from the current filter; Esc goes back to it.
+        key(&mut app, KeyCode::Char('f'));
+        key(&mut app, KeyCode::Backspace);
+        key(&mut app, KeyCode::Backspace);
+        assert_eq!(app.filter, "log", "filters as you type");
+        key(&mut app, KeyCode::Esc);
+        assert_eq!(app.filter, "login");
+
+        // F clears it; so does Esc on the board.
+        key(&mut app, KeyCode::Char('F'));
+        let screen = frame(&mut term, &mut app);
+        assert!(
+            !app.filtering() && screen.contains("write docs"),
+            "{screen}"
+        );
+        assert!(screen.contains("Backlog (3)") && !screen.contains("filter "));
+        apply_filter(&mut app, "login");
+        key(&mut app, KeyCode::Esc);
+        assert!(!app.filtering());
+    }
+
+    #[test]
+    fn filter_navigation_skips_hidden_cards() {
+        let mut app = filter_board();
+        key(&mut app, KeyCode::Char('j')); // "write docs"
+        apply_filter(&mut app, "login");
+        assert_eq!(
+            selected_title(&app),
+            "login copy",
+            "moved off the hidden card"
+        );
+        key(&mut app, KeyCode::Char('k'));
+        assert_eq!(selected_title(&app), "fix login");
+        key(&mut app, KeyCode::Char('j'));
+        key(&mut app, KeyCode::Char('l')); // second shown row → To Do's only card
+        assert_eq!(selected_title(&app), "login audit");
+        key(&mut app, KeyCode::Char('l'));
+        assert!(app.selected_item().is_none(), "In Progress shows no cards");
+        key(&mut app, KeyCode::Char('e'));
+        assert!(matches!(app.mode, Mode::Normal), "nothing to edit");
+    }
+
+    #[test]
+    fn filter_keyboard_moves_keep_hidden_cards_in_place() {
+        let mut app = filter_board();
+        apply_filter(&mut app, "login");
+        // Grab "fix login" and move it below "login copy", over the hidden
+        // "write docs".
+        key(&mut app, KeyCode::Char(' '));
+        key(&mut app, KeyCode::Char('j'));
+        key(&mut app, KeyCode::Char('j')); // already last shown: no-op
+        key(&mut app, KeyCode::Char(' '));
+        assert_eq!(
+            saved_titles(&app, 0),
+            ["write docs", "login copy", "fix login"]
+        );
+        assert_eq!(selected_title(&app), "fix login");
+
+        // L puts it at the same shown position in To Do: after "login audit",
+        // the only shown card there, not between it and the hidden "deploy".
+        key(&mut app, KeyCode::Char('L'));
+        assert_eq!(
+            saved_titles(&app, 1),
+            ["deploy", "login audit", "fix login"]
+        );
+        assert_eq!(selected_title(&app), "fix login");
+    }
+
+    #[test]
+    fn filter_mouse_drop_into_column_with_no_matches_goes_to_its_end() {
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut app = filter_board();
+        apply_filter(&mut app, "login");
+        frame(&mut term, &mut app);
+        let start = card_center(&app, "fix login");
+        let target = app.layout.column_rect(2).unwrap();
+        let to = (target.x + 5, target.y + 3);
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), start);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), to);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), to);
+        assert_eq!(saved_titles(&app, 2), ["refactor db", "fix login"]);
+        let screen = frame(&mut term, &mut app);
+        assert!(screen.contains("In Progress (1/2)"), "{screen}");
+    }
+
+    #[test]
+    fn filter_reports_a_card_edited_out_of_view() {
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut app = filter_board();
+        apply_filter(&mut app, "login");
+        key(&mut app, KeyCode::Char('e'));
+        for _ in 0.."fix login".len() {
+            key(&mut app, KeyCode::Backspace);
+        }
+        type_str(&mut app, "fix auth");
+        key(&mut app, KeyCode::Enter);
+        let screen = frame(&mut term, &mut app);
+        assert!(
+            screen.contains("'fix auth' doesn't match the filter, so it's hidden"),
+            "{screen}"
+        );
+        assert_eq!(selected_title(&app), "login copy");
+
+        // The search window still finds it, and going there clears the filter.
+        key(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "auth");
+        key(&mut app, KeyCode::Enter);
+        assert!(!app.filtering());
+        assert_eq!(selected_title(&app), "fix auth");
     }
 }

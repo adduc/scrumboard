@@ -9,6 +9,7 @@ use ratatui::layout::{Position, Rect};
 use crate::db::Db;
 use crate::editor::TextEditor;
 use crate::model::{Column, Item, ItemEvent};
+use crate::search::Query;
 use crate::viewport;
 
 /// Minimum time between auto-scroll steps while a card is held at an edge.
@@ -22,9 +23,32 @@ pub(crate) const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 pub struct ColumnView {
     pub column: Column,
+    /// Every card in the column, in saved order, whether the filter shows it or not.
     pub items: Vec<Item>,
-    /// Index of the first visible card; each column scrolls independently.
+    /// Indices into `items` of the cards the filter shows, ascending (all of
+    /// them when no filter is set). Rebuilt by `App::refilter` whenever
+    /// `items` or the filter changes.
+    pub visible: Vec<usize>,
+    /// First shown card, as a position in `visible`; each column scrolls
+    /// independently.
     pub scroll: usize,
+}
+
+impl ColumnView {
+    /// Position of card `idx` among the shown cards; `None` if hidden.
+    pub fn row_of(&self, idx: usize) -> Option<usize> {
+        self.visible.binary_search(&idx).ok()
+    }
+
+    /// Where in `items` a card goes to be shown at position `row`: just
+    /// before the card shown there, else just after the last shown card.
+    /// Hidden cards keep their places around it.
+    pub fn slot_for_row(&self, row: usize) -> usize {
+        match self.visible.get(row) {
+            Some(&i) => i,
+            None => self.visible.last().map_or(self.items.len(), |&i| i + 1),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +138,12 @@ pub enum Modal {
         sel: usize,
         /// First result shown; adjusted every frame to keep `sel` in view.
         scroll: usize,
+    },
+    /// Typing a filter (`f`) in the footer. The board is filtered as it's
+    /// typed; `previous` is the filter to go back to on Esc.
+    Filter {
+        query: TextEditor,
+        previous: String,
     },
 }
 
@@ -241,8 +271,9 @@ impl LayoutCache {
     }
 
     /// Insertion slot in `col` for a cursor at row `y`: before the first
-    /// visible card whose vertical midpoint is below the cursor.
-    pub fn insertion_index(&self, col: usize, y: u16, scroll: usize) -> usize {
+    /// visible card whose vertical midpoint is below the cursor. `fallback`
+    /// is the slot when the column shows no cards.
+    pub fn insertion_index(&self, col: usize, y: u16, fallback: usize) -> usize {
         let mut last = None;
         for &(r, c, i) in &self.cards {
             if c != col {
@@ -253,7 +284,7 @@ impl LayoutCache {
             }
             last = Some(i);
         }
-        last.map_or(scroll, |i| i + 1)
+        last.map_or(fallback, |i| i + 1)
     }
 }
 
@@ -264,6 +295,9 @@ pub struct App {
     /// Shown when no name is saved (`main` sets it to the database file's stem).
     pub default_name: String,
     pub board: Vec<ColumnView>,
+    /// The board filter (`f`), trimmed; empty for none. Only cards matching
+    /// it are shown. Kept for the session, not saved.
+    pub filter: String,
     /// Index of the leftmost visible column.
     pub board_scroll: usize,
     pub sel_col: usize,
@@ -295,6 +329,7 @@ impl App {
             db,
             default_name: "scrumboard".into(),
             board: Vec::new(),
+            filter: String::new(),
             board_scroll: 0,
             sel_col: 0,
             sel_item: 0,
@@ -326,12 +361,45 @@ impl App {
                 ColumnView {
                     column,
                     items,
+                    visible: Vec::new(),
                     scroll,
                 }
             })
             .collect();
+        self.refilter();
         self.clamp_selection();
         Ok(())
+    }
+
+    /// Whether a filter is hiding cards that don't match it.
+    pub fn filtering(&self) -> bool {
+        !self.filter.is_empty()
+    }
+
+    /// Rebuilds every column's `visible` list from the filter.
+    pub(crate) fn refilter(&mut self) {
+        let query = Query::new(&self.filter);
+        for col in &mut self.board {
+            col.visible = (0..col.items.len())
+                .filter(|&i| query.is_empty() || query.matches(&col.items[i]))
+                .collect();
+        }
+    }
+
+    /// Sets the filter (empty clears it). The selection stays on its card
+    /// if that is still shown, else moves to the nearest shown card.
+    pub(crate) fn set_filter(&mut self, text: &str) {
+        self.filter = text.trim().to_string();
+        self.refilter();
+        self.clamp_selection();
+        self.follow = true;
+    }
+
+    /// (cards shown, cards in all), across the board.
+    pub fn shown_count(&self) -> (usize, usize) {
+        self.board
+            .iter()
+            .fold((0, 0), |(s, t), c| (s + c.visible.len(), t + c.items.len()))
     }
 
     /// The board's saved name, or the default when none is set.
@@ -344,24 +412,48 @@ impl App {
         format!("{} · scrumboard", self.display_name())
     }
 
+    /// Keeps the selection on a shown card: if the selected card is hidden by
+    /// the filter (or gone), the next shown card below it, else the last.
     pub(crate) fn clamp_selection(&mut self) {
         if self.board.is_empty() {
             (self.sel_col, self.sel_item) = (0, 0);
             return;
         }
         self.sel_col = self.sel_col.min(self.board.len() - 1);
-        let len = self.board[self.sel_col].items.len();
-        self.sel_item = self.sel_item.min(len.saturating_sub(1));
+        let col = &self.board[self.sel_col];
+        if col.row_of(self.sel_item).is_none() {
+            let next = col.visible.iter().find(|&&i| i >= self.sel_item);
+            self.sel_item = next.or(col.visible.last()).copied().unwrap_or(0);
+        }
+    }
+
+    /// Selects the card shown at position `row` of the current column (or
+    /// the last shown card, if there are fewer).
+    pub(crate) fn select_row(&mut self, row: usize) {
+        if let Some(col) = self.board.get(self.sel_col)
+            && let Some(last) = col.visible.len().checked_sub(1)
+        {
+            self.sel_item = col.visible[row.min(last)];
+        }
+    }
+
+    /// Position of the selected card among its column's shown cards.
+    pub(crate) fn sel_row(&self) -> usize {
+        self.current_column()
+            .and_then(|c| c.row_of(self.sel_item))
+            .unwrap_or(0)
     }
 
     pub fn current_column(&self) -> Option<&ColumnView> {
         self.board.get(self.sel_col)
     }
 
-    /// The selected card. `None` in a collapsed column: its cards are hidden,
-    /// so nothing there can be opened, edited, deleted or picked up.
+    /// The selected card. `None` in a collapsed column, or when the filter
+    /// shows no card in the column: nothing there can be opened, edited,
+    /// deleted or picked up.
     pub fn selected_item(&self) -> Option<&Item> {
         let col = self.current_column().filter(|c| !c.column.collapsed)?;
+        col.row_of(self.sel_item)?;
         col.items.get(self.sel_item)
     }
 
@@ -380,19 +472,33 @@ impl App {
             .find_map(|(c, col)| col.items.iter().position(|i| i.id == id).map(|i| (c, i)))
     }
 
+    /// Selects card `id`. If the filter hides it (say it was just created or
+    /// edited and doesn't match), says so and selects a shown card nearby.
     pub(crate) fn select_item(&mut self, id: i64) {
         if let Some((c, i)) = self.find_item(id) {
             (self.sel_col, self.sel_item) = (c, i);
             self.follow = true;
+            if self.board[c].row_of(i).is_none() {
+                let title = &self.board[c].items[i].title;
+                self.status = Some(format!(
+                    "'{title}' doesn't match the filter, so it's hidden · F clears the filter"
+                ));
+                self.clamp_selection();
+            }
         }
     }
 
     /// Selects card `id` and scrolls it into view. If its column is
     /// collapsed, expands it first (saved, like pressing `c`).
+    /// If the filter hides it, clears the filter.
     pub(crate) fn jump_to(&mut self, id: i64) -> Result<()> {
-        let Some((c, _)) = self.find_item(id) else {
+        let Some((c, i)) = self.find_item(id) else {
             return Ok(());
         };
+        if self.board[c].row_of(i).is_none() {
+            self.set_filter("");
+            self.status = Some("Filter cleared to show the card".into());
+        }
         let column = &self.board[c].column;
         if column.collapsed {
             let name = column.name.clone();
@@ -411,15 +517,15 @@ impl App {
         if self.follow {
             self.board_scroll =
                 viewport::follow_board(self.board_scroll, self.sel_col, &widths, avail);
+            let row = self.sel_row();
             if let Some(col) = self.board.get_mut(self.sel_col) {
-                col.scroll =
-                    viewport::follow(col.scroll, self.sel_item, visible_cards, col.items.len());
+                col.scroll = viewport::follow(col.scroll, row, visible_cards, col.visible.len());
             }
             self.follow = false;
         }
         self.board_scroll = viewport::clamp_board(self.board_scroll, &widths, avail);
         for col in &mut self.board {
-            col.scroll = viewport::clamp(col.scroll, col.items.len(), visible_cards);
+            col.scroll = viewport::clamp(col.scroll, col.visible.len(), visible_cards);
         }
     }
 
@@ -453,7 +559,8 @@ impl App {
             let slot = if col.column.collapsed {
                 col.items.len()
             } else {
-                self.layout.insertion_index(c, y, col.scroll)
+                self.layout
+                    .insertion_index(c, y, col.slot_for_row(col.scroll))
             };
             (c, slot)
         });
@@ -491,7 +598,12 @@ impl App {
             && let Some(edge) = viewport::edge_zone(y, r.y, r.height, V_EDGE)
         {
             let col = &mut self.board[c];
-            let s = viewport::step(col.scroll, edge, col.items.len(), self.layout.visible_cards);
+            let s = viewport::step(
+                col.scroll,
+                edge,
+                col.visible.len(),
+                self.layout.visible_cards,
+            );
             scrolled |= s != col.scroll;
             col.scroll = s;
         }
@@ -564,7 +676,7 @@ mod tests {
         assert_eq!(app.layout.insertion_index(0, 1, 0), 0);
         assert_eq!(app.layout.insertion_index(0, 4, 0), 1);
         assert_eq!(app.layout.insertion_index(0, 20, 0), 3);
-        assert_eq!(app.layout.insertion_index(1, 10, 0), 0, "empty column");
+        assert_eq!(app.layout.insertion_index(1, 10, 7), 7, "no cards shown");
     }
 
     #[test]

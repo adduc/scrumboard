@@ -11,7 +11,7 @@ saved to a local SQLite database.
  │ Add CSV export              │┃                             ┃│                             │1
  │   Reports page              │┃                             ┃│                             │
  ╰─────────────────────────────╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰─────────────────────────────╯
- q quit · hjkl move · / search · ⏎ view · n new · e edit · d del · …          cols 2–4 of 5
+ q quit · hjkl move · / search · f filter · ⏎ view · n new · e edit · …       cols 2–4 of 5
 ```
 
 Cards are borderless, two lines each: a bold title and a dimmed, indented
@@ -68,6 +68,8 @@ The footer shows the keys for the current mode.
 | `g` / `Home`, `G` / `End` | First / last card in the column |
 | `PgUp` / `PgDn` | Move selection a page up / down the column |
 | `/` | Search all cards (see [Search](#search)) |
+| `f` | Filter the board: show only matching cards (see [Filter](#filter)) |
+| `F`, or `Esc` while filtering | Clear the filter |
 | `Enter` | View card details |
 | `n` | New card in the current column |
 | `e` | Edit the selected card |
@@ -108,6 +110,7 @@ The footer shows the keys for the current mode.
 | Dialog | Keys |
 |---|---|
 | Column name / board name | `Enter` save · `Esc` / click outside cancel |
+| Filter prompt (footer) | type to filter (the board updates as you type) · `Enter` apply (empty clears) · `Esc` back to the previous filter |
 | Search | type to search · `↑` `↓` / `Ctrl+N` `Ctrl+P` / wheel select · `PgUp` / `PgDn` page · `Enter` / click go to the card · `Esc` / click outside close |
 | Card details | `h` show / hide history · `j` `k` / arrows / wheel scroll · `PgUp` / `PgDn` page · `g` / `G` top / bottom · `e` edit · `Esc` / `Enter` / `q` / click outside close |
 | Delete confirmation | `y` confirm · any other key cancels |
@@ -165,6 +168,28 @@ expanded.
   title, then the description, then letters with gaps. Equal matches stay in
   board order.
 - Case is ignored unless the query has a capital letter.
+
+## Filter
+
+Press `f` to show only the cards that match, typed in a prompt in the footer.
+The board updates as you type; `Enter` keeps the filter and `Esc` goes back
+to the one before. While a filter is set:
+
+- The header shows it in yellow, with how many cards it shows (`3 of 6`).
+  Column titles show matching / total cards (`To Do (1/2)`); a column with no
+  matching cards says *(no matches)*, and a collapsed column's count turns
+  yellow and counts only matching cards.
+- Matching is the same as in [Search](#search), except the letters-with-gaps
+  rule: every word must appear as typed in the title or description.
+- Navigation and moves skip hidden cards, and hidden cards keep their places:
+  moving a card down puts it just after the next shown card, `H` / `L` put
+  it at the same shown position in the next column, and dropping a card
+  into a column with no matching cards adds it to the end.
+- A card you create or edit that doesn't match is hidden, and the footer says
+  so. The search window (`/`) still finds every card; going to a hidden one
+  clears the filter.
+- The filter is kept until you clear it (`F`, or `Esc` on the board) or quit.
+  It isn't saved.
 
 ## Markdown in descriptions
 

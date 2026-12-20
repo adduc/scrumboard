@@ -1,4 +1,5 @@
-//! Matching for the search window (`/`): which cards match a query, best first.
+//! Matching cards against a query, for the search window (`/`) and the
+//! board filter (`f`).
 //!
 //! The query is split on whitespace and every word must match the card, in
 //! any order. A word matches, from best to worst:
@@ -8,13 +9,17 @@
 //! 3. in the description, as typed (the line it's on is shown as a snippet);
 //! 4. in the title, as letters in order with gaps (`flb` → *F*ix *l*ogin *b*ug).
 //!
-//! Cards are ranked by their total score; equal scores keep board order (left
-//! to right, top to bottom). Smart case: a query with no capitals ignores case.
+//! The search window ranks cards by their total score; equal scores keep
+//! board order (left to right, top to bottom). The filter only asks whether a
+//! card matches, and skips (4): a card shown because of scattered letters is
+//! more surprising there than useful. Smart case: a query with no capitals
+//! ignores case.
 
 use std::cmp::Reverse;
 
 use crate::app::ColumnView;
 use crate::markdown;
+use crate::model::Item;
 
 const TITLE_WORD_START: u32 = 30;
 const TITLE_SUBSTRING: u32 = 20;
@@ -34,19 +39,90 @@ pub struct Hit {
     pub snippet: Option<String>,
 }
 
+/// A parsed query: its words, folded for comparison.
+pub struct Query {
+    words: Vec<Vec<char>>,
+    case_sensitive: bool,
+}
+
+impl Query {
+    pub fn new(text: &str) -> Self {
+        let case_sensitive = text.chars().any(char::is_uppercase);
+        let words = text
+            .split_whitespace()
+            .map(|w| fold(w, case_sensitive))
+            .collect();
+        Self {
+            words,
+            case_sensitive,
+        }
+    }
+
+    /// No words: everything matches.
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+
+    /// Whether `item` matches, for the filter: every word must appear as
+    /// typed in its title or description.
+    pub fn matches(&self, item: &Item) -> bool {
+        self.match_card(&item.title, &item.description, false)
+            .is_some()
+    }
+
+    /// (score, title marks, description snippet), or `None` if a word
+    /// doesn't match. `fuzzy` allows title letters in order with gaps.
+    fn match_card(
+        &self,
+        title: &str,
+        description: &str,
+        fuzzy: bool,
+    ) -> Option<(u32, Vec<usize>, Option<String>)> {
+        let cs = self.case_sensitive;
+        let title = fold(title, cs);
+        let (mut score, mut marks, mut snippet) = (0, Vec::new(), None);
+        for word in &self.words {
+            if let Some(at) = find(&title, word) {
+                let word_start = at == 0 || !title[at - 1].is_alphanumeric();
+                score += if word_start {
+                    TITLE_WORD_START
+                } else {
+                    TITLE_SUBSTRING
+                };
+                marks.extend(at..at + word.len());
+            } else if let Some(line) = description
+                .lines()
+                .find(|l| find(&fold(l, cs), word).is_some())
+            {
+                score += DESCRIPTION;
+                // Only the search window shows snippets; don't render Markdown for the filter.
+                if fuzzy {
+                    snippet.get_or_insert_with(|| markdown::summary(line.trim()));
+                }
+            } else if fuzzy {
+                // The last resort: no match here means the card doesn't match.
+                marks.extend(subsequence(&title, word)?);
+                score += TITLE_FUZZY;
+            } else {
+                return None;
+            }
+        }
+        marks.sort_unstable();
+        marks.dedup();
+        Some((score, marks, snippet))
+    }
+}
+
 /// Every card matching `query`, best first. An empty query lists every card,
-/// in board order. Cards in collapsed columns are included.
+/// in board order. Cards in collapsed columns are included, and so are cards
+/// the board filter hides.
 pub fn search(board: &[ColumnView], query: &str) -> Vec<Hit> {
-    let case_sensitive = query.chars().any(char::is_uppercase);
-    let words: Vec<Vec<char>> = query
-        .split_whitespace()
-        .map(|w| fold(w, case_sensitive))
-        .collect();
+    let query = Query::new(query);
     let mut hits = Vec::new();
     for (col, view) in board.iter().enumerate() {
         for (idx, item) in view.items.iter().enumerate() {
             if let Some((score, marks, snippet)) =
-                match_card(&words, &item.title, &item.description, case_sensitive)
+                query.match_card(&item.title, &item.description, true)
             {
                 let hit = Hit {
                     col,
@@ -61,41 +137,6 @@ pub fn search(board: &[ColumnView], query: &str) -> Vec<Hit> {
     // A stable sort, so equal scores stay in board order.
     hits.sort_by_key(|&(score, _)| Reverse(score));
     hits.into_iter().map(|(_, h)| h).collect()
-}
-
-/// (score, title marks, description snippet), or `None` if a word doesn't match.
-fn match_card(
-    words: &[Vec<char>],
-    title: &str,
-    description: &str,
-    case_sensitive: bool,
-) -> Option<(u32, Vec<usize>, Option<String>)> {
-    let title = fold(title, case_sensitive);
-    let (mut score, mut marks, mut snippet) = (0, Vec::new(), None);
-    for word in words {
-        if let Some(at) = find(&title, word) {
-            let word_start = at == 0 || !title[at - 1].is_alphanumeric();
-            score += if word_start {
-                TITLE_WORD_START
-            } else {
-                TITLE_SUBSTRING
-            };
-            marks.extend(at..at + word.len());
-        } else if let Some(line) = description
-            .lines()
-            .find(|l| find(&fold(l, case_sensitive), word).is_some())
-        {
-            score += DESCRIPTION;
-            snippet.get_or_insert_with(|| markdown::summary(line.trim()));
-        } else {
-            // The last resort: no match here means the card doesn't match.
-            marks.extend(subsequence(&title, word)?);
-            score += TITLE_FUZZY;
-        }
-    }
-    marks.sort_unstable();
-    marks.dedup();
-    Some((score, marks, snippet))
 }
 
 /// `s` as chars, lowercased unless the search is case-sensitive. Each char
@@ -158,6 +199,7 @@ mod tests {
                         updated: String::new(),
                     })
                     .collect(),
+                visible: (0..items.len()).collect(),
                 scroll: 0,
             })
             .collect()
@@ -222,6 +264,23 @@ mod tests {
         assert_eq!(hits[0].snippet.as_deref(), Some("Repro steps"));
         let hits = search(&b, "ship");
         assert_eq!(hits[0].snippet.as_deref(), Some("☐ ship it"));
+    }
+
+    #[test]
+    fn filter_matching_skips_letters_with_gaps() {
+        let b = board(&[&[("Fix login bug", "see the reports page")]]);
+        let item = &b[0].items[0];
+        for (query, matches) in [
+            ("", true),
+            ("login", true),
+            ("LOGIN", false),
+            ("reports fix", true),
+            ("flb", false),
+            ("login zzz", false),
+        ] {
+            assert_eq!(Query::new(query).matches(item), matches, "{query:?}");
+        }
+        assert_eq!(search(&b, "flb").len(), 1, "the search window still does");
     }
 
     #[test]
