@@ -106,6 +106,15 @@ pub enum Modal {
         /// First visible line; clamped to the content height on every frame.
         scroll: u16,
     },
+    /// The search window (`/`). Results are recomputed from the board and
+    /// `query` whenever needed, so they can't go stale.
+    Search {
+        query: TextEditor,
+        /// Index of the highlighted result.
+        sel: usize,
+        /// First result shown; adjusted every frame to keep `sel` in view.
+        scroll: usize,
+    },
 }
 
 pub enum Confirm {
@@ -180,6 +189,8 @@ pub struct LayoutCache {
     /// The card editor's title and description fields (borders included),
     /// while it is open.
     pub item_fields: Option<(Rect, Rect)>,
+    /// The search window and its result list, while it is open.
+    pub search: Option<(Rect, Rect)>,
 }
 
 impl LayoutCache {
@@ -374,6 +385,23 @@ impl App {
             (self.sel_col, self.sel_item) = (c, i);
             self.follow = true;
         }
+    }
+
+    /// Selects card `id` and scrolls it into view. If its column is
+    /// collapsed, expands it first (saved, like pressing `c`).
+    pub(crate) fn jump_to(&mut self, id: i64) -> Result<()> {
+        let Some((c, _)) = self.find_item(id) else {
+            return Ok(());
+        };
+        let column = &self.board[c].column;
+        if column.collapsed {
+            let name = column.name.clone();
+            self.db.set_column_collapsed(column.id, false)?;
+            self.reload()?;
+            self.status = Some(format!("Expanded '{name}'"));
+        }
+        self.select_item(id);
+        Ok(())
     }
 
     /// Called before each frame with the viewport size for the current
