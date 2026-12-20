@@ -9,7 +9,7 @@ use crate::app::{App, ColumnView, Confirm, DragState, Field, ItemForm, LayoutCac
 use crate::editor::TextEditor;
 use crate::markdown;
 use crate::model::{Change, Item, ItemEvent};
-use crate::search::{self, Hit};
+use crate::search::{self, Hit, Query};
 use crate::viewport::{self, CARD_HEIGHT, GUTTER};
 
 /// (header, board, footer).
@@ -545,17 +545,23 @@ fn render_ghost(f: &mut Frame, app: &App, d: &DragState) {
 /// being typed, and how many cards it shows.
 fn render_filter_prompt(f: &mut Frame, app: &App, area: Rect, query: &TextEditor) {
     let (shown, total) = app.shown_count();
-    let right = format!(" {shown} of {total} cards · ⏎ apply · Esc cancel ");
+    // A term that can't be understood is left out; say so while typing.
+    let right = match Query::new(&query.text()).errors.first() {
+        Some(e) => Line::from(format!(" {e} ")).red(),
+        None => {
+            Line::from(format!(" {shown} of {total} cards · ⏎ apply · Esc cancel ")).fg(MUTED_FG)
+        }
+    };
     let label = " Filter: ";
     let [label_area, field, right_area] = Layout::horizontal([
         Constraint::Length(label.len() as u16),
         Constraint::Min(1),
-        Constraint::Length(right.chars().count() as u16),
+        Constraint::Length(right.width() as u16),
     ])
     .areas(area);
     f.render_widget(Line::from(label).cyan().bold(), label_area);
     render_editor(f, field, query, true);
-    f.render_widget(Line::from(right).fg(MUTED_FG), right_area);
+    f.render_widget(right, right_area);
 }
 
 fn render_footer(f: &mut Frame, app: &App, area: Rect) {
@@ -707,8 +713,12 @@ fn render_search(f: &mut Frame, app: &App, query: &TextEditor, sel: usize, scrol
     let hits = search::search(&app.board, &query.text());
     let total: usize = app.board.iter().map(|c| c.items.len()).sum();
     let count = Line::from(format!(" {} of {total} ", hits.len())).right_aligned();
+    let mut block = modal_block("Search cards".into()).title_bottom(count);
+    if let Some(e) = Query::new(&query.text()).errors.first() {
+        block = block.title_bottom(Line::from(format!(" {e} ")).red().left_aligned());
+    }
     f.render_widget(Clear, area);
-    f.render_widget(modal_block("Search cards".into()).title_bottom(count), area);
+    f.render_widget(block, area);
     render_field(f, field, "Title or description", query, true);
     if hits.is_empty() {
         let msg = if total == 0 {
@@ -2219,5 +2229,41 @@ mod tests {
         key(&mut app, KeyCode::Enter);
         assert!(!app.filtering());
         assert_eq!(selected_title(&app), "fix auth");
+    }
+
+    #[test]
+    fn filter_query_syntax_uses_columns_history_and_reports_errors() {
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut app = filter_board();
+        // Move "login audit" to In Progress: it now has a move in its history.
+        key(&mut app, KeyCode::Char('l'));
+        key(&mut app, KeyCode::Char('j'));
+        key(&mut app, KeyCode::Char('L'));
+        apply_filter(&mut app, "moved:<1h");
+        assert_eq!(app.shown_count(), (1, 6));
+        assert_eq!(selected_title(&app), "login audit");
+
+        key(&mut app, KeyCode::Char('F'));
+        apply_filter(&mut app, r#"login -col:"to do" -copy"#);
+        let screen = frame(&mut term, &mut app);
+        assert_eq!(app.shown_count(), (2, 6), "{screen}");
+        assert!(screen.contains("fix login") && screen.contains("login audit"));
+
+        // A value it can't read is shown in red while typing, and left out.
+        key(&mut app, KeyCode::Char('F'));
+        key(&mut app, KeyCode::Char('f'));
+        type_str(&mut app, "login updated:7d");
+        let screen = frame(&mut term, &mut app);
+        let footer = screen.lines().last().unwrap();
+        assert!(footer.contains("updated:7d? Try updated:<7d"), "{footer}");
+        let (x, y) = find_text(term.backend().buffer(), "updated:7d?").unwrap();
+        assert_eq!(term.backend().buffer()[(x, y)].fg, Color::Red);
+        assert_eq!(app.shown_count(), (3, 6), "just `login`");
+        key(&mut app, KeyCode::Enter);
+        let screen = frame(&mut term, &mut app);
+        assert!(
+            screen.contains("Left out of the filter: updated:7d?"),
+            "{screen}"
+        );
     }
 }

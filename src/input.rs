@@ -12,7 +12,8 @@ use crate::app::{
     App, Confirm, DOUBLE_CLICK, DragState, Field, ItemForm, Modal, Mode, Press, PressTarget,
 };
 use crate::editor::TextEditor;
-use crate::{search, viewport};
+use crate::search::{self, Query};
+use crate::viewport;
 
 /// Lines scrolled by PgUp/PgDn in the card details dialog.
 const DETAILS_PAGE: u16 = 10;
@@ -357,7 +358,9 @@ impl App {
                 }
                 KeyCode::Enter => {
                     self.set_filter(&query.text());
-                    if self.filtering() {
+                    if let Some(e) = Query::new(&self.filter).errors.first() {
+                        self.status = Some(format!("Left out of the filter: {e}"));
+                    } else if self.filtering() {
                         let (shown, total) = self.shown_count();
                         self.status = Some(format!(
                             "Showing {shown} of {total} cards · f to change · F or Esc to clear"

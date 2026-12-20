@@ -107,8 +107,13 @@ impl Db {
         let mut item_stmt = self.conn.prepare(
             "SELECT id, title, description,
                     datetime(created_at, 'unixepoch', 'localtime'),
-                    datetime(updated_at, 'unixepoch', 'localtime')
-             FROM items WHERE column_id = ?1 ORDER BY position, id",
+                    datetime(updated_at, 'unixepoch', 'localtime'),
+                    created_at, updated_at,
+                    datetime(moved_at, 'unixepoch', 'localtime'), moved_at
+             FROM (SELECT *, (SELECT MAX(at) FROM item_events e
+                              WHERE e.item_id = items.id AND e.kind = 'moved') AS moved_at
+                   FROM items WHERE column_id = ?1)
+             ORDER BY position, id",
         )?;
         columns
             .into_iter()
@@ -121,6 +126,10 @@ impl Db {
                             description: r.get(2)?,
                             created: r.get(3)?,
                             updated: r.get(4)?,
+                            created_at: r.get(5)?,
+                            updated_at: r.get(6)?,
+                            moved: r.get(7)?,
+                            moved_at: r.get(8)?,
                         })
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;

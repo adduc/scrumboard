@@ -130,6 +130,16 @@ pub fn render(text: &str, width: u16) -> Vec<Line<'static>> {
     r.lines
 }
 
+/// (unchecked, checked) task list items (`- [ ]`, `- [x]`) in `text`. Uses
+/// the Markdown parser, so a `[ ]` inside a code block doesn't count.
+pub fn task_counts(text: &str) -> (usize, usize) {
+    Parser::new_ext(text, options()).fold((0, 0), |(open, done), e| match e {
+        Event::TaskListMarker(false) => (open + 1, done),
+        Event::TaskListMarker(true) => (open, done + 1),
+        _ => (open, done),
+    })
+}
+
 /// The first line of the rendered description, as plain text (for card faces).
 pub fn summary(text: &str) -> String {
     render(text, 0)

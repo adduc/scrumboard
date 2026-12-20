@@ -159,15 +159,18 @@ result with the arrow keys, and press `Enter` (or click it) to go to the card.
 If the card is in a collapsed column, the column is expanded first, and stays
 expanded.
 
-- Every word in the query must match, in any order: `csv export` finds
-  *Add CSV export*.
+- Every term in the query must match, in any order: `csv export` finds
+  *Add CSV export*. Besides words, a query can use the terms in
+  [Query syntax](#query-syntax), such as `col:done` or `#bug`.
 - A word matches the title, or a line of the description (that line is shown
   next to the title). As a last resort it matches the title's letters in order
   with gaps, so `flb` finds *Fix login bug*.
 - Matches at the start of a word in the title rank highest, then elsewhere in the
   title, then the description, then letters with gaps. Equal matches stay in
   board order.
-- Case is ignored unless the query has a capital letter.
+- Case is ignored unless the query's words have a capital letter.
+- A term that can't be understood (say `created:7d`, which needs `<` or `>`)
+  is shown in red at the bottom of the window and left out.
 
 ## Filter
 
@@ -179,8 +182,10 @@ to the one before. While a filter is set:
   Column titles show matching / total cards (`To Do (1/2)`); a column with no
   matching cards says *(no matches)*, and a collapsed column's count turns
   yellow and counts only matching cards.
-- Matching is the same as in [Search](#search), except the letters-with-gaps
-  rule: every word must appear as typed in the title or description.
+- Matching is the same as in [Search](#search), including the
+  [Query syntax](#query-syntax), except the letters-with-gaps rule: every word
+  must appear as typed in the title or description. A term that can't be
+  understood is shown in red in the prompt and left out.
 - Navigation and moves skip hidden cards, and hidden cards keep their places:
   moving a card down puts it just after the next shown card, `H` / `L` put
   it at the same shown position in the next column, and dropping a card
@@ -190,6 +195,40 @@ to the one before. While a filter is set:
   clears the filter.
 - The filter is kept until you clear it (`F`, or `Esc` on the board) or quit.
   It isn't saved.
+
+## Query syntax
+
+The search window and the filter take the same queries: terms separated by
+spaces, all of which must match. Put `"double quotes"` around a term to keep
+its spaces, and `-` in front of a term to turn it around.
+
+| Term | Matches cards |
+|---|---|
+| `login`, `"login page"` | with that word / phrase in the title or description |
+| `#bug` | tagged `#bug` in the title or description (not `#bugfix`) |
+| `col:done`, `col:"in prog"` | in a column whose name contains that (`column:` works too) |
+| `has:todo` | with an unchecked task (`- [ ]`) in the description |
+| `has:tasks` | with any task list item, checked or not |
+| `has:desc` | with a description |
+| `created:<7d` | created at most 7 days ago (units: `h`, `d`, `w`) |
+| `updated:>2w` | last edited more than 2 weeks ago |
+| `moved:<3d` | moved to another column in the last 3 days (never-moved cards don't match) |
+| `created:2026-12-01` | created that day (`2026-12`: that month; `2026`: that year), local time |
+| `updated:>2026-12-01` | after that day; also `<`, `>=`, `<=` |
+| `-col:done`, `-#wontfix` | not in Done, not tagged `#wontfix` |
+
+Examples:
+
+```
+#bug -col:done                 open bugs
+has:todo col:"in progress"     in progress with tasks left
+updated:>2w -col:done          stale cards
+login moved:<1d                login cards moved in the last day
+```
+
+Keys and tags ignore case. Words follow smart case: they ignore case unless
+the query's words have a capital letter. Anything else with a colon, like a
+URL, is searched as a word.
 
 ## Markdown in descriptions
 

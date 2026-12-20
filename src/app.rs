@@ -9,7 +9,7 @@ use ratatui::layout::{Position, Rect};
 use crate::db::Db;
 use crate::editor::TextEditor;
 use crate::model::{Column, Item, ItemEvent};
-use crate::search::Query;
+use crate::search::{self, Query};
 use crate::viewport;
 
 /// Minimum time between auto-scroll steps while a card is held at an edge.
@@ -378,10 +378,11 @@ impl App {
 
     /// Rebuilds every column's `visible` list from the filter.
     pub(crate) fn refilter(&mut self) {
-        let query = Query::new(&self.filter);
+        let (query, now) = (Query::new(&self.filter), search::now());
         for col in &mut self.board {
+            let name = &col.column.name;
             col.visible = (0..col.items.len())
-                .filter(|&i| query.is_empty() || query.matches(&col.items[i]))
+                .filter(|&i| query.is_empty() || query.matches(&col.items[i], name, now))
                 .collect();
         }
     }
