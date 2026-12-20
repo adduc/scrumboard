@@ -99,6 +99,16 @@ impl App {
                 }
             }
             KeyCode::Char('c') => self.toggle_collapsed(self.sel_col)?,
+            KeyCode::Char('f') => {
+                self.mode = Mode::Modal(Modal::Filter {
+                    query: TextEditor::new(&self.filter, false),
+                    previous: self.filter.clone(),
+                });
+            }
+            KeyCode::Char('F') | KeyCode::Esc if self.filtering() => {
+                self.set_filter("");
+                self.status = Some("Filter cleared".into());
+            }
             KeyCode::Char('/') => {
                 self.mode = Mode::Modal(Modal::Search {
                     query: TextEditor::new("", false),
@@ -196,26 +206,34 @@ impl App {
             }
             KeyCode::Left | KeyCode::Char('h') => self.grab_shift(-1),
             KeyCode::Right | KeyCode::Char('l') => self.grab_shift(1),
-            KeyCode::Up | KeyCode::Char('k') if self.sel_item > 0 => {
-                self.board[self.sel_col]
-                    .items
-                    .swap(self.sel_item, self.sel_item - 1);
-                self.sel_item -= 1;
-                self.follow = true;
-            }
-            KeyCode::Down | KeyCode::Char('j')
-                if self.sel_item + 1 < self.board[self.sel_col].items.len() =>
-            {
-                self.board[self.sel_col]
-                    .items
-                    .swap(self.sel_item, self.sel_item + 1);
-                self.sel_item += 1;
-                self.follow = true;
-            }
+            KeyCode::Up | KeyCode::Char('k') => self.grab_step(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.grab_step(1),
             _ => {}
         }
         self.mode = Mode::Grab { item_id, origin };
         Ok(())
+    }
+
+    /// Keyboard-grab preview: move the held card past the shown card above
+    /// (`delta` -1) or below (+1) it, in memory. With a filter, it hops over
+    /// any hidden cards in between, which keep their order.
+    fn grab_step(&mut self, delta: isize) {
+        let col = &self.board[self.sel_col];
+        let Some(to) = col
+            .row_of(self.sel_item)
+            .and_then(|r| r.checked_add_signed(delta))
+            .and_then(|r| col.visible.get(r).copied())
+        else {
+            return;
+        };
+        // Moving down, removing the card first shifts `to` up by one, so
+        // inserting at `to` puts it just after that card.
+        let items = &mut self.board[self.sel_col].items;
+        let item = items.remove(self.sel_item);
+        items.insert(to, item);
+        self.sel_item = to;
+        self.refilter();
+        self.follow = true;
     }
 
     /// Keyboard-grab preview: move the held card to the adjacent column in memory.
@@ -223,17 +241,24 @@ impl App {
         let Some(t) = self.neighbor_col(delta) else {
             return;
         };
+        let row = self.sel_row();
         let item = self.board[self.sel_col].items.remove(self.sel_item);
-        let target = &self.board[t];
-        // A collapsed column hides its cards, so add to its end.
-        let idx = if target.column.collapsed {
-            target.items.len()
-        } else {
-            self.sel_item.min(target.items.len())
-        };
+        let idx = self.landing_slot(t, row);
         self.board[t].items.insert(idx, item);
         (self.sel_col, self.sel_item) = (t, idx);
+        self.refilter();
         self.follow = true;
+    }
+
+    /// Where a card moved sideways into column `t` lands, to stay at shown
+    /// position `row`. A collapsed column hides its cards, so at its end.
+    fn landing_slot(&self, t: usize, row: usize) -> usize {
+        let target = &self.board[t];
+        if target.column.collapsed {
+            target.items.len()
+        } else {
+            target.slot_for_row(row)
+        }
     }
 
     fn key_modal(&mut self, k: KeyEvent, modal: Modal) -> Result<()> {
@@ -318,6 +343,37 @@ impl App {
                 let sel = self.clamp_search_sel(&query, sel);
                 self.mode = Mode::Modal(Modal::Search { query, sel, scroll });
             }
+            Modal::Filter {
+                mut query,
+                previous,
+            } => match k.code {
+                KeyCode::Esc => {
+                    self.set_filter(&previous);
+                    self.status = Some(if self.filtering() {
+                        "Filter unchanged".into()
+                    } else {
+                        "No filter".into()
+                    });
+                }
+                KeyCode::Enter => {
+                    self.set_filter(&query.text());
+                    if self.filtering() {
+                        let (shown, total) = self.shown_count();
+                        self.status = Some(format!(
+                            "Showing {shown} of {total} cards · f to change · F or Esc to clear"
+                        ));
+                    }
+                }
+                _ => {
+                    let before = query.text();
+                    query.handle_key(k);
+                    if query.text() != before {
+                        // Filter as you type.
+                        self.set_filter(&query.text());
+                    }
+                    self.mode = Mode::Modal(Modal::Filter { query, previous });
+                }
+            },
             Modal::Item(mut form) => {
                 let ctrl_s =
                     k.code == KeyCode::Char('s') && k.modifiers.contains(KeyModifiers::CONTROL);
@@ -394,21 +450,28 @@ impl App {
             .filter(|&t| t < self.board.len())
     }
 
+    /// Moves to the neighbouring column, keeping the same shown position.
     fn move_sel_col(&mut self, delta: isize) {
         if let Some(t) = self.neighbor_col(delta) {
+            let row = self.sel_row();
             self.sel_col = t;
+            self.select_row(row);
             self.clamp_selection();
             self.follow = true;
         }
     }
 
+    /// Moves the selection `delta` shown cards down (negative: up).
     fn move_sel_item(&mut self, delta: isize) {
-        let Some(len) = self.current_column().map(|c| c.items.len()) else {
+        let Some(len) = self.current_column().map(|c| c.visible.len()) else {
             return;
         };
         if len > 0 {
             let max = (len - 1) as isize;
-            self.sel_item = (self.sel_item as isize).saturating_add(delta).clamp(0, max) as usize;
+            let row = (self.sel_row() as isize)
+                .saturating_add(delta)
+                .clamp(0, max);
+            self.select_row(row as usize);
             self.follow = true;
         }
     }
@@ -420,6 +483,7 @@ impl App {
         else {
             return Ok(());
         };
+        let row = self.sel_row();
         let target = &self.board[t];
         if target.column.collapsed {
             // Its cards are hidden: add to the end, and say where it went.
@@ -431,8 +495,8 @@ impl App {
             self.clamp_selection();
             return Ok(());
         }
-        let idx = self.sel_item.min(target.items.len());
-        self.db.move_item(item_id, target.column.id, idx)?;
+        let (column_id, idx) = (target.column.id, self.landing_slot(t, row));
+        self.db.move_item(item_id, column_id, idx)?;
         self.reload()?;
         self.select_item(item_id);
         Ok(())
@@ -848,7 +912,7 @@ impl App {
             };
             col.scroll = viewport::clamp(
                 col.scroll.saturating_add_signed(d),
-                col.items.len(),
+                col.visible.len(),
                 self.layout.visible_cards,
             );
         }
