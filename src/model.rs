@@ -7,7 +7,9 @@ pub struct Column {
     pub collapsed: bool,
 }
 
-/// A card on the board. Timestamps are pre-formatted by SQLite in local time.
+/// A card on the board. `created`, `updated` and `moved` are pre-formatted
+/// by SQLite in local time (`YYYY-MM-DD HH:MM:SS`); the `_at` fields are the
+/// same moments in Unix seconds, for filters like `updated:<7d`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub id: i64,
@@ -15,6 +17,11 @@ pub struct Item {
     pub description: String,
     pub created: String,
     pub updated: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// When it last moved to another column; `None` if it never has.
+    pub moved: Option<String>,
+    pub moved_at: Option<i64>,
 }
 
 /// One entry in a card's history. `at` is pre-formatted by SQLite in local time.
