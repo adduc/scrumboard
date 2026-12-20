@@ -62,6 +62,14 @@ fn main() -> Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
+    // Printed before the TUI takes over the screen, so it stays in the
+    // terminal's normal buffer and is still visible after quitting.
+    let shown = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
+    if path.exists() {
+        eprintln!("scrumboard: loading board {}", shown.display());
+    } else {
+        eprintln!("scrumboard: creating new board {}", shown.display());
+    }
     let db = Db::open(&path)?;
     if let Some(name) = &cli.name {
         db.set_board_name(name.trim())?;
