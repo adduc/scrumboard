@@ -9,6 +9,7 @@ use crate::app::{App, ColumnView, Confirm, DragState, Field, ItemForm, LayoutCac
 use crate::editor::TextEditor;
 use crate::markdown;
 use crate::model::{Change, Item, ItemEvent};
+use crate::search::{self, Hit};
 use crate::viewport::{self, CARD_HEIGHT, GUTTER};
 
 /// (header, board, footer).
@@ -121,9 +122,14 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             app.layout.item_editor = Some(dialog);
             app.layout.item_fields = Some(fields);
         }
+        Mode::Modal(Modal::Search { .. }) => {
+            let (dialog, _, list) = search_areas(f.area());
+            app.layout.search = Some((dialog, list));
+        }
         _ => {}
     }
     clamp_details_scroll(f.area(), app);
+    follow_search_selection(f.area(), app);
     render(f, app);
 }
 
@@ -141,6 +147,16 @@ fn clamp_details_scroll(screen: Rect, app: &mut App) {
     if let Mode::Modal(Modal::Details { scroll, .. }) = &mut app.mode {
         *scroll = (*scroll).min(max);
     }
+}
+
+/// Scrolls the search results so the highlighted one is in view.
+fn follow_search_selection(screen: Rect, app: &mut App) {
+    let Mode::Modal(Modal::Search { query, sel, scroll }) = &mut app.mode else {
+        return;
+    };
+    let rows = search_areas(screen).2.height as usize;
+    let n = search::search(&app.board, &query.text()).len();
+    *scroll = viewport::follow(*scroll, *sel, rows, n);
 }
 
 fn render(f: &mut Frame, app: &App) {
@@ -531,7 +547,7 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
 fn hints(mode: &Mode) -> &'static str {
     match mode {
         Mode::Normal => {
-            "q quit · hjkl move · ⏎ view · n new · e edit · d del · ␣ grab · H/L shift · \
+            "q quit · hjkl move · / search · ⏎ view · n new · e edit · d del · ␣ grab · H/L shift · \
              c collapse · N/R/D column · </> move col · [ ] scroll"
         }
         Mode::Grab { .. } => "GRAB · hjkl move card · ␣/⏎ drop · Esc cancel",
@@ -544,6 +560,9 @@ fn hints(mode: &Mode) -> &'static str {
         Mode::Modal(Modal::BoardName { .. }) => "⏎ save (empty = default name) · Esc cancel",
         Mode::Modal(Modal::Details { .. }) => {
             "h history · j/k PgUp/PgDn scroll · e edit · Esc close"
+        }
+        Mode::Modal(Modal::Search { .. }) => {
+            "type to search · ↑↓ / Ctrl+N/P select · PgUp/PgDn page · ⏎ go to card · Esc close"
         }
         Mode::Confirm(Confirm::DiscardItemEdits(_)) => {
             "y discard changes · any other key keeps editing"
@@ -622,7 +641,95 @@ fn render_modal(f: &mut Frame, app: &App, modal: &Modal) {
             f.render_widget(Clear, area);
             f.render_widget(p.scroll((*scroll, 0)).block(block), area);
         }
+        Modal::Search { query, sel, scroll } => render_search(f, app, query, *sel, *scroll),
     }
+}
+
+/// The search window, its query field, and its result list. Shared by
+/// rendering and mouse hit-testing so the two can't drift apart.
+fn search_areas(screen: Rect) -> (Rect, Rect, Rect) {
+    let area = centered(screen, 72, 20);
+    let inner = modal_block(String::new()).inner(area);
+    let [field, list] = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(inner);
+    (area, field, list)
+}
+
+fn render_search(f: &mut Frame, app: &App, query: &TextEditor, sel: usize, scroll: usize) {
+    let (area, field, list) = search_areas(f.area());
+    let hits = search::search(&app.board, &query.text());
+    let total: usize = app.board.iter().map(|c| c.items.len()).sum();
+    let count = Line::from(format!(" {} of {total} ", hits.len())).right_aligned();
+    f.render_widget(Clear, area);
+    f.render_widget(modal_block("Search cards".into()).title_bottom(count), area);
+    render_field(f, field, "Title or description", query, true);
+    if hits.is_empty() {
+        let msg = if total == 0 {
+            "No cards yet"
+        } else {
+            "No cards match"
+        };
+        f.render_widget(Line::from(msg).fg(MUTED_FG).italic(), list);
+        return;
+    }
+    let rows = hits
+        .iter()
+        .enumerate()
+        .skip(scroll)
+        .take(list.height as usize);
+    for (row, (i, hit)) in rows.enumerate() {
+        let rect = Rect::new(list.x, list.y + row as u16, list.width, 1);
+        render_search_row(f, rect, app, hit, i == sel);
+    }
+}
+
+/// One result: the title with its matched letters underlined, the matching
+/// description line if that's where it matched, and its column on the right
+/// (`▸` marks a collapsed column).
+fn render_search_row(f: &mut Frame, rect: Rect, app: &App, hit: &Hit, selected: bool) {
+    let col = &app.board[hit.col];
+    let item = &col.items[hit.idx];
+    let (bar, bg, title, muted) = if selected {
+        let title = Style::new().fg(Color::Yellow).bold();
+        ("▌", ACTIVE_BG, title, ACTIVE_DESC_FG)
+    } else {
+        (" ", Color::Reset, Style::new().fg(Color::White), DESC_FG)
+    };
+    let mark = title.fg(Color::Yellow).bold().underlined();
+
+    let mut spans = vec![
+        Span::styled(bar, Style::new().fg(Color::Yellow)),
+        " ".into(),
+    ];
+    // Runs of matched / unmatched chars, each in its own style.
+    let mut run = String::new();
+    let mut run_marked = false;
+    for (i, ch) in item.title.chars().enumerate() {
+        let marked = hit.marks.binary_search(&i).is_ok();
+        if marked != run_marked && !run.is_empty() {
+            let style = if run_marked { mark } else { title };
+            spans.push(Span::styled(std::mem::take(&mut run), style));
+        }
+        run_marked = marked;
+        run.push(ch);
+    }
+    spans.push(Span::styled(run, if run_marked { mark } else { title }));
+    if let Some(snippet) = &hit.snippet {
+        spans.push(Span::styled(format!("  {snippet}"), Style::new().fg(muted)));
+    }
+
+    let marker = if col.column.collapsed { "▸ " } else { "" };
+    let column = format!(" {marker}{} ", col.column.name);
+    let [left, right] = Layout::horizontal([
+        Constraint::Min(0),
+        Constraint::Length(column.chars().count() as u16),
+    ])
+    .areas(rect);
+    let bg = Style::new().bg(bg);
+    f.render_widget(Paragraph::new(Line::from(spans)).style(bg), left);
+    f.render_widget(
+        Paragraph::new(Line::from(column).fg(muted)).style(bg),
+        right,
+    );
 }
 
 const DETAILS_SIZE: (u16, u16) = (72, 22);
@@ -1741,5 +1848,165 @@ mod tests {
         assert!(buf[(x, y)].modifier.contains(Modifier::BOLD));
         let (x, y) = find(&screen, "`log`");
         assert_eq!(buf[(x + 1, y)].fg, Color::Green);
+    }
+
+    /// Backlog: "Fix login bug", "Add CSV export" (description mentions
+    /// reports). Done (collapsed): "Login page copy".
+    fn search_board() -> App {
+        let db = Db::open_in_memory().unwrap();
+        let cols: Vec<i64> = db.load_board().unwrap().iter().map(|c| c.0.id).collect();
+        db.create_item(cols[0], "Fix login bug", "").unwrap();
+        db.create_item(cols[0], "Add CSV export", "For the **reports** page")
+            .unwrap();
+        db.create_item(cols[3], "Login page copy", "").unwrap();
+        db.set_column_collapsed(cols[3], true).unwrap();
+        App::new(db).unwrap()
+    }
+
+    /// The search window's result rows as text (the board behind it also
+    /// shows card titles, so look only inside the list).
+    fn result_rows(term: &Terminal<TestBackend>, app: &App) -> Vec<String> {
+        let (_, list) = app.layout.search.expect("search window drawn");
+        let buf = term.backend().buffer();
+        (list.y..list.bottom())
+            .map(|y| {
+                (list.x..list.right())
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn searching(app: &App) -> bool {
+        matches!(app.mode, Mode::Modal(Modal::Search { .. }))
+    }
+
+    fn selected_title(app: &App) -> &str {
+        &app.selected_item().expect("a card is selected").title
+    }
+
+    #[test]
+    fn search_window_lists_matches_and_jumps_to_one() {
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut app = search_board();
+
+        key(&mut app, KeyCode::Char('/'));
+        let screen = frame(&mut term, &mut app);
+        assert!(searching(&app));
+        assert!(
+            screen.contains("Search cards") && screen.contains("3 of 3"),
+            "{screen}"
+        );
+
+        // Best match first; the collapsed column is searched too and marked ▸.
+        type_str(&mut app, "login");
+        let screen = frame(&mut term, &mut app);
+        assert!(screen.contains("2 of 3"), "{screen}");
+        let rows = result_rows(&term, &app);
+        assert!(rows[0].starts_with("▌ Fix login bug"), "{rows:?}");
+        assert!(rows[1].starts_with("  Login page copy"), "{rows:?}");
+        assert!(rows[1].trim_end().ends_with("▸ Done"), "{rows:?}");
+        // The matched letters are underlined, the rest of the title isn't.
+        let (_, list) = app.layout.search.unwrap();
+        let buf = term.backend().buffer();
+        let underlined = |x: u16| {
+            buf[(list.x + 2 + x, list.y)]
+                .modifier
+                .contains(Modifier::UNDERLINED)
+        };
+        assert!((4..9).all(underlined) && !underlined(0) && !underlined(9));
+
+        // Enter on the second result expands its collapsed column (saved).
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode, Mode::Normal));
+        assert_eq!(selected_title(&app), "Login page copy");
+        assert!(!app.board[3].column.collapsed);
+        assert!(!app.db.load_board().unwrap()[3].0.collapsed);
+        let screen = frame(&mut term, &mut app);
+        assert!(screen.contains("Expanded 'Done'"), "{screen}");
+    }
+
+    #[test]
+    fn search_matches_descriptions_and_handles_no_results() {
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut app = search_board();
+        key(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "reports");
+        let screen = frame(&mut term, &mut app);
+        assert!(
+            screen.contains("Add CSV export  For the reports page"),
+            "{screen}"
+        );
+
+        type_str(&mut app, "zzz");
+        let screen = frame(&mut term, &mut app);
+        assert!(screen.contains("No cards match") && screen.contains("0 of 3"));
+        key(&mut app, KeyCode::Enter); // nothing to go to: stays open
+        assert!(searching(&app));
+        key(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode, Mode::Normal));
+    }
+
+    #[test]
+    fn search_typing_resets_and_clamps_the_selection() {
+        let mut app = search_board();
+        key(&mut app, KeyCode::Char('/'));
+        for _ in 0..5 {
+            key(&mut app, KeyCode::Down);
+        }
+        let sel = |app: &App| match &app.mode {
+            Mode::Modal(Modal::Search { sel, .. }) => *sel,
+            _ => panic!("search not open"),
+        };
+        assert_eq!(sel(&app), 2, "clamped to the last of 3 results");
+        // j and k are typed, not used to move.
+        type_str(&mut app, "k");
+        assert_eq!(sel(&app), 0);
+        let Mode::Modal(Modal::Search { query, .. }) = &app.mode else {
+            unreachable!()
+        };
+        assert_eq!(query.text(), "k");
+    }
+
+    #[test]
+    fn search_click_goes_to_a_result_and_outside_closes() {
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut app = search_board();
+        key(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "csv");
+        frame(&mut term, &mut app);
+        let (_, list) = app.layout.search.unwrap();
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            (list.x + 3, list.y),
+        );
+        assert!(matches!(app.mode, Mode::Normal));
+        assert_eq!(selected_title(&app), "Add CSV export");
+
+        key(&mut app, KeyCode::Char('/'));
+        frame(&mut term, &mut app);
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), (0, 1));
+        assert!(matches!(app.mode, Mode::Normal));
+        assert_eq!(selected_title(&app), "Add CSV export", "unchanged");
+    }
+
+    #[test]
+    fn search_list_scrolls_to_keep_the_selection_visible() {
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let col = db.load_board().unwrap()[0].0.id;
+        for i in 0..40 {
+            db.create_item(col, &format!("card {i:02}"), "").unwrap();
+        }
+        let mut app = App::new(db).unwrap();
+        key(&mut app, KeyCode::Char('/'));
+        key(&mut app, KeyCode::PageDown);
+        key(&mut app, KeyCode::PageDown);
+        frame(&mut term, &mut app);
+        let rows = result_rows(&term, &app);
+        assert!(rows.last().unwrap().starts_with("▌ card 20"), "{rows:?}");
+        assert!(rows[0].starts_with("  card 06"), "{rows:?}");
     }
 }

@@ -12,12 +12,14 @@ use crate::app::{
     App, Confirm, DOUBLE_CLICK, DragState, Field, ItemForm, Modal, Mode, Press, PressTarget,
 };
 use crate::editor::TextEditor;
-use crate::viewport;
+use crate::{search, viewport};
 
 /// Lines scrolled by PgUp/PgDn in the card details dialog.
 const DETAILS_PAGE: u16 = 10;
 /// Lines scrolled per mouse-wheel step in the card details dialog.
 const WHEEL_LINES: u16 = 3;
+/// Results moved by PgUp/PgDn in the search window.
+const SEARCH_PAGE: usize = 10;
 
 impl App {
     pub fn handle_event(&mut self, event: Event) {
@@ -97,6 +99,13 @@ impl App {
                 }
             }
             KeyCode::Char('c') => self.toggle_collapsed(self.sel_col)?,
+            KeyCode::Char('/') => {
+                self.mode = Mode::Modal(Modal::Search {
+                    query: TextEditor::new("", false),
+                    sel: 0,
+                    scroll: 0,
+                });
+            }
             KeyCode::Char('e') => {
                 if let Some(id) = self.selected_item().map(|i| i.id) {
                     self.open_item_editor(id);
@@ -278,6 +287,37 @@ impl App {
                     self.mode = Mode::Modal(Modal::BoardName { name });
                 }
             },
+            Modal::Search {
+                mut query,
+                sel,
+                scroll,
+            } => {
+                let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+                let sel = match k.code {
+                    KeyCode::Esc => return Ok(()),
+                    KeyCode::Enter => {
+                        let hits = search::search(&self.board, &query.text());
+                        match hits.get(sel) {
+                            Some(h) => return self.jump_to(self.board[h.col].items[h.idx].id),
+                            None => sel, // nothing to go to: stay open
+                        }
+                    }
+                    KeyCode::Up => sel.saturating_sub(1),
+                    KeyCode::Down => sel.saturating_add(1),
+                    KeyCode::Char('p') if ctrl => sel.saturating_sub(1),
+                    KeyCode::Char('n') if ctrl => sel.saturating_add(1),
+                    KeyCode::PageUp => sel.saturating_sub(SEARCH_PAGE),
+                    KeyCode::PageDown => sel.saturating_add(SEARCH_PAGE),
+                    _ => {
+                        let before = query.text();
+                        query.handle_key(k);
+                        // A new query means new results: start from the best.
+                        if query.text() != before { 0 } else { sel }
+                    }
+                };
+                let sel = self.clamp_search_sel(&query, sel);
+                self.mode = Mode::Modal(Modal::Search { query, sel, scroll });
+            }
             Modal::Item(mut form) => {
                 let ctrl_s =
                     k.code == KeyCode::Char('s') && k.modifiers.contains(KeyModifiers::CONTROL);
@@ -341,6 +381,12 @@ impl App {
     }
 
     // ── Actions ──────────────────────────────────────────────────────────
+
+    /// `sel` limited to the results for `query`.
+    fn clamp_search_sel(&self, query: &TextEditor, sel: usize) -> usize {
+        let n = search::search(&self.board, &query.text()).len();
+        sel.min(n.saturating_sub(1))
+    }
 
     fn neighbor_col(&self, delta: isize) -> Option<usize> {
         self.sel_col
@@ -559,6 +605,10 @@ impl App {
             }
             return;
         }
+        if let Mode::Modal(Modal::Search { .. }) = self.mode {
+            self.search_click(x, y);
+            return;
+        }
         if let Mode::Modal(Modal::Item(form)) = &mut self.mode {
             // A click on a field focuses it; a click outside the editor
             // cancels it like Esc; anything else (its frame) is ignored.
@@ -609,6 +659,33 @@ impl App {
                 pos: (x, y),
                 target: PressTarget::Board,
             });
+        }
+    }
+
+    /// In the search window, a click on a result goes to that card; a click
+    /// outside the window closes it, like Esc.
+    fn search_click(&mut self, x: u16, y: u16) {
+        let Some((dialog, list)) = self.layout.search else {
+            return;
+        };
+        let p = Position::new(x, y);
+        if !dialog.contains(p) {
+            self.mode = Mode::Normal;
+            return;
+        }
+        let Mode::Modal(Modal::Search { query, scroll, .. }) = &self.mode else {
+            return;
+        };
+        if !list.contains(p) {
+            return;
+        }
+        let hits = search::search(&self.board, &query.text());
+        if let Some(h) = hits.get(scroll + (y - list.y) as usize) {
+            let id = self.board[h.col].items[h.idx].id;
+            self.mode = Mode::Normal;
+            if let Err(e) = self.jump_to(id) {
+                self.status = Some(format!("Error: {e:#}"));
+            }
         }
     }
 
@@ -735,6 +812,19 @@ impl App {
                 MouseEventKind::ScrollDown => scroll.saturating_add(WHEEL_LINES),
                 _ => *scroll,
             };
+            return;
+        }
+        if let Mode::Modal(Modal::Search { query, sel, .. }) = &self.mode {
+            let n = WHEEL_LINES as usize;
+            let s = match kind {
+                MouseEventKind::ScrollUp => sel.saturating_sub(n),
+                MouseEventKind::ScrollDown => sel.saturating_add(n),
+                _ => *sel,
+            };
+            let s = self.clamp_search_sel(query, s);
+            if let Mode::Modal(Modal::Search { sel, .. }) = &mut self.mode {
+                *sel = s;
+            }
             return;
         }
         if !matches!(self.mode, Mode::Normal | Mode::Dragging(_)) {

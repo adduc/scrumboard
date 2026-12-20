@@ -4,6 +4,7 @@ mod editor;
 mod input;
 mod markdown;
 mod model;
+mod search;
 mod ui;
 mod viewport;
 
